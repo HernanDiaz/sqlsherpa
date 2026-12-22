@@ -1,0 +1,362 @@
+"""Catálogo del esquema: introspección de Postgres y búsqueda por intención.
+
+Todo sale de metadatos (information_schema, pg_catalog, pg_stats); no se lee
+ninguna fila de las tablas del cliente para construirlo.
+"""
+import math
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+import psycopg
+
+SAFE_IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
+WORD = re.compile(r"[A-Za-z][a-z]*|[A-Z]+(?![a-z])|\d+")
+STOP = {
+    "the", "a", "an", "of", "in", "on", "for", "to", "and", "or", "is", "are", "was", "were", "be",
+    "what", "which", "who", "how", "many", "much", "list", "give", "show", "name", "names", "all",
+    "with", "by", "from", "that", "their", "its", "his", "her", "as", "at", "it", "this", "than",
+    "please", "find", "number", "count", "total", "average", "among", "between", "each", "per",
+}
+
+
+def quote_ident(name: str) -> str:
+    """El identificador tal como hay que escribirlo en SQL."""
+    return name if SAFE_IDENT.match(name) else '"' + name.replace('"', '""') + '"'
+
+
+def stem(word: str) -> str:
+    for suffix in ("ing", "ed", "es", "er", "s"):
+        if len(word) - len(suffix) >= 4 and word.endswith(suffix):
+            return word[: -len(suffix)]
+    return word
+
+
+def tokenize(text: str) -> list[str]:
+    words = []
+    for w in WORD.findall(text or ""):
+        w = w.lower()
+        if len(w) < 2 or w in STOP:
+            continue
+        if len(w) > 4 and w.endswith("ies"):
+            w = w[:-3] + "y"
+        elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        words.append(w)
+    return words
+
+
+@dataclass
+class Column:
+    name: str
+    type: str
+    nullable: bool
+    pk: bool = False
+    fk: str | None = None          # "tabla.columna" referenciada
+    n_distinct: float | None = None
+    null_frac: float | None = None
+    common: list[tuple[str, float]] = field(default_factory=list)   # (valor, frecuencia)
+    bounds: tuple[str, str] | None = None                              # (mín, máx) aproximados
+
+
+@dataclass
+class Table:
+    name: str
+    rows: int
+    columns: list[Column]
+    notes: list[str] = field(default_factory=list)
+
+    def column(self, name: str) -> Column | None:
+        return next((c for c in self.columns if c.name == name), None)
+
+
+def _parse_pg_array(text: str | None) -> list[str]:
+    """Convierte la representación textual de un anyarray ('{a,"b c"}') en lista."""
+    if not text or text[0] != "{":
+        return []
+    out, cur, quoted, escape = [], [], False, False
+    for ch in text[1:-1]:
+        if escape:
+            cur.append(ch)
+            escape = False
+        elif ch == "\\":
+            escape = True
+        elif ch == '"':
+            quoted = not quoted
+        elif ch == "," and not quoted:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+class Catalog:
+    def __init__(self, tables: dict[str, Table]):
+        self.tables = tables
+        self.joins: list[tuple[str, str, str, str]] = []   # (tabla, col, tabla_ref, col_ref)
+        for t in tables.values():
+            for c in t.columns:
+                if c.fk:
+                    rt, rc = c.fk.split(".", 1)
+                    self.joins.append((t.name, c.name, rt, rc))
+        self._build_index()
+
+    # ---------- carga ----------
+
+    @classmethod
+    def load(cls, dsn: str, schema: str = "public") -> "Catalog":
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            cols = conn.execute(
+                "SELECT table_name, column_name, data_type, is_nullable = 'YES' "
+                "FROM information_schema.columns WHERE table_schema = %s "
+                "ORDER BY table_name, ordinal_position", (schema,)).fetchall()
+            rows = dict(conn.execute(
+                "SELECT c.relname, GREATEST(c.reltuples, 0)::bigint FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm')", (schema,)).fetchall())
+            keys = conn.execute(
+                """
+                SELECT c.contype, rel.relname, a.attname, frel.relname, fa.attname
+                FROM pg_constraint c
+                JOIN pg_namespace n ON n.oid = c.connamespace
+                JOIN pg_class rel ON rel.oid = c.conrelid
+                CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, i)
+                JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+                LEFT JOIN pg_class frel ON frel.oid = c.confrelid
+                LEFT JOIN pg_attribute fa ON fa.attrelid = c.confrelid AND fa.attnum = c.confkey[k.i]
+                WHERE n.nspname = %s AND c.contype IN ('p', 'f')
+                """, (schema,)).fetchall()
+            stats = conn.execute(
+                "SELECT tablename, attname, n_distinct, null_frac, most_common_vals::text, "
+                "most_common_freqs, histogram_bounds::text FROM pg_stats WHERE schemaname = %s",
+                (schema,)).fetchall()
+
+        tables: dict[str, Table] = {}
+        for tname, cname, dtype, nullable in cols:
+            t = tables.setdefault(tname, Table(tname, int(rows.get(tname, 0)), []))
+            t.columns.append(Column(cname, _short_type(dtype), nullable))
+        for kind, tname, cname, rtable, rcol in keys:
+            col = tables.get(tname) and tables[tname].column(cname)
+            if not col:
+                continue
+            if kind == "p":
+                col.pk = True
+            elif rtable:
+                col.fk = f"{rtable}.{rcol}"
+        for tname, cname, n_distinct, null_frac, mcv, freqs, hist in stats:
+            col = tables.get(tname) and tables[tname].column(cname)
+            if not col:
+                continue
+            col.null_frac = null_frac
+            # n_distinct negativo = fracción de las filas.
+            n = tables[tname].rows
+            col.n_distinct = n_distinct if n_distinct >= 0 else -n_distinct * n
+            values = _parse_pg_array(mcv)
+            col.common = list(zip(values, freqs or []))
+            bounds = _parse_pg_array(hist)
+            if bounds:
+                col.bounds = (bounds[0], bounds[-1])
+        return cls(tables)
+
+    # ---------- notas ----------
+
+    def add_note(self, about: str, text: str) -> str:
+        table_name = about.split(".", 1)[0].strip().strip('"')
+        table = self.tables.get(table_name)
+        if not table:
+            return None
+        table.notes.append(f"{about}: {text}" if "." in about else text)
+        self._build_index()
+        return table.name
+
+    # ---------- búsqueda ----------
+
+    def _build_index(self) -> None:
+        """Índice BM25 de tablas: nombre (peso 3), columnas (2), valores frecuentes (1) y notas (2)."""
+        self._docs: dict[str, Counter] = {}
+        self._col_terms: dict[tuple[str, str], set[str]] = {}
+        self._compact: dict[str, list[str]] = {}
+        for t in self.tables.values():
+            tf: Counter = Counter()
+            for w in tokenize(t.name):
+                tf[w] += 3
+            for c in t.columns:
+                terms = set(tokenize(c.name))
+                for w in terms:
+                    tf[w] += 2
+                for value, _ in c.common[:10]:
+                    vt = set(tokenize(value)) | ({value.lower()} if len(value) <= 20 else set())
+                    terms |= vt
+                    for w in vt:
+                        tf[w] += 1
+                self._col_terms[(t.name, c.name)] = terms
+            self._compact[t.name] = [re.sub(r"[^a-z0-9]", "", c.name.lower()) for c in t.columns]
+            for note in t.notes:
+                for w in tokenize(note):
+                    tf[w] += 2
+            self._docs[t.name] = tf
+        df: Counter = Counter()
+        for tf in self._docs.values():
+            df.update(tf.keys())
+        n = len(self._docs) or 1
+        self._idf = {w: math.log(1 + (n - d + 0.5) / (d + 0.5)) for w, d in df.items()}
+        self._avg_len = sum(sum(tf.values()) for tf in self._docs.values()) / n
+
+    def search(self, intent: str) -> list[tuple[str, float]]:
+        terms = tokenize(intent)
+        raw = [t.lower() for t in re.findall(r"'([^']{1,40})'", intent or "")]
+        terms += raw
+        k1, b = 1.2, 0.75
+        scores = {}
+        for name, tf in self._docs.items():
+            length = sum(tf.values())
+            s = 0.0
+            for w in set(terms):
+                f = tf.get(w, 0)
+                if f:
+                    s += self._idf[w] * f * (k1 + 1) / (f + k1 * (1 - b + b * length / self._avg_len))
+            # Nombres sin separadores (avgscrwrite): la raíz de la palabra dentro del nombre.
+            for w in {stem(t) for t in terms if len(t) >= 5}:
+                if any(w in c and w != c for c in self._compact.get(name, [])) and not tf.get(w):
+                    s += 0.6 * self._idf.get(w, math.log(1 + len(self._docs)))
+            if s > 0:
+                scores[name] = s
+        ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+        if not ranked:
+            return ranked
+        # Las tablas que no se pueden unir con la mejor pesan la mitad.
+        component = self.component(ranked[0][0])
+        ranked = [(n, s if n in component else s * 0.5) for n, s in ranked]
+        return sorted(ranked, key=lambda kv: -kv[1])
+
+    def intent_terms(self, intent: str) -> list[str]:
+        terms = tokenize(intent) + [t.lower() for t in re.findall(r"'([^']{1,40})'", intent or "")]
+        return list(dict.fromkeys(terms))
+
+    def named_tables(self, intent: str) -> list[str]:
+        """Tablas que la intención nombra literalmente, en orden de aparición."""
+        words = re.findall(r'"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)', intent or "")
+        out = []
+        for quoted, plain in words:
+            name = quoted or plain.lower()
+            if name in self.tables and name not in out:
+                out.append(name)
+        return out
+
+    def hits(self, table: str, terms: list[str]) -> set[str]:
+        """Términos de la intención que aparecen en la tabla (nombre, columnas, valores o notas)."""
+        tf = self._docs.get(table, {})
+        compact = self._compact.get(table, [])
+        out = set()
+        for t in terms:
+            if tf.get(t) or (len(t) >= 5 and any(stem(t) in c for c in compact)):
+                out.add(t)
+        return out
+
+    def weight(self, term: str) -> float:
+        return self._idf.get(term, self._idf.get(stem(term), 1.0))
+
+    def path(self, a: str, b: str, max_len: int = 3) -> list[str]:
+        """Tablas intermedias del camino más corto por claves foráneas entre a y b."""
+        prev, todo = {a: None}, [a]
+        while todo:
+            nxt = []
+            for t in todo:
+                for nb in self.neighbors(t):
+                    if nb not in prev:
+                        prev[nb] = t
+                        nxt.append(nb)
+            if b in prev:
+                break
+            todo = nxt
+        if b not in prev:
+            return []
+        out, cur = [], prev[b]
+        while cur and cur != a:
+            out.append(cur)
+            cur = prev[cur]
+        return out[::-1] if len(out) < max_len else []
+
+    def select(self, intent: str, max_tables: int = 4) -> list[str]:
+        """Tablas que cubren la intención: la mejor, más las que aportan términos nuevos, más las intermedias."""
+        ranked = self.search(intent)
+        if not ranked:
+            return []
+        terms = self.intent_terms(intent)
+        named = self.named_tables(intent)
+        chosen = named[:max_tables] or [ranked[0][0]]
+        covered = set().union(*(self.hits(t, terms) for t in chosen))
+        component = self.component(chosen[0])
+        candidates = [n for n, _ in ranked[1:12]]
+        while len(chosen) < max_tables:
+            best, best_gain = None, 0.0
+            for n in candidates:
+                if n in chosen:
+                    continue
+                gain = sum(self.weight(t) for t in self.hits(n, terms) - covered)
+                if n not in component:
+                    gain *= 0.4
+                if gain > best_gain:
+                    best, best_gain = n, gain
+            if not best or best_gain < 0.8:
+                break
+            chosen.append(best)
+            covered |= self.hits(best, terms)
+        # Tablas intermedias para que lo elegido se pueda unir.
+        for t in list(chosen[1:]):
+            for mid in self.path(chosen[0], t):
+                if mid not in chosen:
+                    chosen.append(mid)
+        return chosen
+
+    def component(self, table: str) -> set[str]:
+        seen, todo = {table}, [table]
+        while todo:
+            for nb in self.neighbors(todo.pop()):
+                if nb not in seen:
+                    seen.add(nb)
+                    todo.append(nb)
+        return seen
+
+    def column_matches(self, table: str, intent: str) -> set[str]:
+        terms = set(tokenize(intent)) | {t.lower() for t in re.findall(r"'([^']{1,40})'", intent or "")}
+        stems = {stem(t) for t in terms if len(t) >= 5}
+        out = set()
+        for (t, c), ct in self._col_terms.items():
+            if t != table:
+                continue
+            compact = re.sub(r"[^a-z0-9]", "", c.lower())
+            if ct & terms or any(w in compact for w in stems):
+                out.add(c)
+        return out
+
+    def neighbors(self, table: str) -> set[str]:
+        out = set()
+        for a, _, b, _ in self.joins:
+            if a == table:
+                out.add(b)
+            elif b == table:
+                out.add(a)
+        out.discard(table)
+        return out
+
+    def join_lines(self, tables: list[str]) -> list[str]:
+        chosen = set(tables)
+        lines = []
+        for a, ac, b, bc in self.joins:
+            if a in chosen and b in chosen:
+                lines.append(f"{quote_ident(a)}.{quote_ident(ac)} = {quote_ident(b)}.{quote_ident(bc)}")
+        return sorted(set(lines))
+
+    def all_identifiers(self) -> dict[str, list[str]]:
+        return {t.name: [c.name for c in t.columns] for t in self.tables.values()}
+
+
+def _short_type(dtype: str) -> str:
+    return {
+        "character varying": "varchar", "timestamp without time zone": "timestamp",
+        "timestamp with time zone": "timestamptz", "double precision": "float8",
+        "character": "char", "boolean": "bool", "integer": "int",
+    }.get(dtype, dtype)

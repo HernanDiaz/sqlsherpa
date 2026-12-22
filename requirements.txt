@@ -1,0 +1,4 @@
+# Versiones mayores con las que se probó el harness (2026-12-22).
+anthropic>=2.24,<3
+mcp>=2.4,<3
+psycopg[binary]>=3.3,<4

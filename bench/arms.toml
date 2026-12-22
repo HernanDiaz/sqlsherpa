@@ -1,0 +1,25 @@
+# Brazos del benchmark: cada uno es un servidor MCP por stdio.
+# ${DSN} se sustituye por la conexión de solo lectura a la base de datos elegida.
+
+[naive]
+description = "Conector propio ingenuo: esquema completo y filas en JSON"
+command = "python"
+args = ["-m", "bench.naive_server"]
+env = { NAIVE_DSN = "${DSN}" }
+
+[dbhub]
+description = "DBHub (Bytebase), conector MCP genérico. Requiere descargarlo con npx."
+command = "npx"
+args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--dsn", "${DSN}"]
+
+[agentdb]
+description = "AgentDB MVP: find, query (con presupuesto y resultados guardados) y note"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}" }
+
+[agentdb_lean]
+description = "AgentDB sin la herramienta note (las notas no persisten entre tareas en el benchmark)"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}", AGENTDB_TOOLS = "find,query" }

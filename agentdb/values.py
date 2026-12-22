@@ -1,0 +1,93 @@
+"""Localiza en qué columnas aparecen los valores literales de una intención.
+
+A diferencia del catálogo, esto sí lee filas: un recorrido por tabla candidata,
+con tiempo límite y solo en tablas de tamaño moderado.
+"""
+import re
+
+import psycopg
+from psycopg import sql as q
+
+from .catalog import Catalog
+
+TEXT_TYPES = {"text", "varchar", "char"}
+MAX_ROWS = 300_000
+TIMEOUT_MS = 1500
+MAX_LITERALS = 5
+MAX_COLUMNS = 40
+
+QUOTED = re.compile(r"'([^']{1,40})'|\"([^\"]{1,40})\"")
+# Secuencias de palabras con mayúscula inicial (nombres propios): "Los Angeles", "Fresno".
+PROPER = re.compile(r"\b([A-Z][\w'.&-]*(?:\s+(?:de|del|la|of|and|&)?\s*[A-Z][\w'.&-]*)*)")
+# Códigos con letras y cifras: "K-9", "A11", "2013-14".
+CODE = re.compile(r"\b([A-Za-z]+-?\d[\w-]*|\d+-[A-Za-z][\w-]*)\b")
+SKIP = {"What", "Which", "Who", "How", "List", "Give", "Show", "Find", "Name", "Please", "Among", "For",
+        "In", "Of", "The", "Is", "Are", "Calculate", "Indicate", "State", "Tell", "When", "Where",
+        "Provide", "Identify", "Count", "Mention", "Write", "Describe", "Consider", "Rank", "Compare"}
+
+
+def literals(intent: str) -> list[str]:
+    out = []
+    for a, b in QUOTED.findall(intent or ""):
+        out.append(a or b)
+    unquoted = QUOTED.sub(" ", intent or "")
+    for m in PROPER.findall(unquoted):
+        words = m.split()
+        while words and words[0] in SKIP:
+            words = words[1:]
+        if words and len(" ".join(words)) >= 3:
+            out.append(" ".join(words))
+    out += CODE.findall(unquoted)
+    seen, result = set(), []
+    for lit in out:
+        key = lit.strip().lower()
+        if key and key not in seen and not key.isdigit():
+            seen.add(key)
+            result.append(lit.strip())
+    return result[:MAX_LITERALS]
+
+
+def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> dict[str, list[tuple[str, str, str]]]:
+    """Por literal: lista de (tabla, columna, 'exact'|'partial')."""
+    found: dict[str, list[tuple[str, str, str]]] = {lit: [] for lit in lits}
+    if not lits:
+        return found
+    options = f"-c statement_timeout={TIMEOUT_MS} -c default_transaction_read_only=on"
+    try:
+        conn = psycopg.connect(dsn, autocommit=True, options=options)
+    except psycopg.Error:
+        return found
+    with conn:
+        for tname in tables:
+            table = catalog.tables.get(tname)
+            if not table or table.rows > MAX_ROWS:
+                continue
+            cols = [c.name for c in table.columns if c.type in TEXT_TYPES][:MAX_COLUMNS]
+            if not cols:
+                continue
+            exprs, keys, params = [], [], []
+            for col in cols:
+                for lit in lits:
+                    ident = q.Identifier(col)
+                    exprs.append(q.SQL("bool_or(lower({}) = %s)").format(ident))
+                    params.append(lit.lower())
+                    exprs.append(q.SQL("bool_or({} ILIKE %s)").format(ident))
+                    params.append(f"%{lit}%")
+                    keys.append((col, lit))
+            stmt = q.SQL("SELECT {} FROM {}").format(q.SQL(", ").join(exprs), q.Identifier(tname))
+            try:
+                row = conn.execute(stmt, params).fetchone()
+            except psycopg.Error:
+                continue
+            for i, (col, lit) in enumerate(keys):
+                exact, partial = row[2 * i], row[2 * i + 1]
+                if exact:
+                    found[lit].append((tname, col, "exact"))
+                elif partial:
+                    found[lit].append((tname, col, "partial"))
+    # Si hay coincidencias exactas, las parciales sobran.
+    for lit, hits in found.items():
+        if any(k == "exact" for _, _, k in hits):
+            found[lit] = [h for h in hits if h[2] == "exact"]
+        found[lit] = found[lit][:4]
+    return found

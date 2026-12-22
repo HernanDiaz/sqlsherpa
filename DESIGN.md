@@ -1,0 +1,302 @@
+# AgentDB — diseño del MVP y del benchmark
+
+Estado: borrador inicial (2026-12-22). Nada implementado todavía.
+
+## 1. Tesis a validar
+
+Un agente que consulta datos relacionales a través de AgentDB resuelve las
+mismas tareas con **al menos 2 veces menos tokens** (objetivo: 3 veces) que con
+un conector MCP genérico, **sin perder aciertos**.
+
+Si el benchmark no lo demuestra, el proyecto se replantea antes de construir
+nada más.
+
+## 2. Qué es el MVP
+
+Un servidor MCP que se coloca delante de un Postgres existente. No almacena
+los datos de negocio ni exige permisos de escritura en la base de datos.
+
+```
+Agente ──MCP──> AgentDB (gateway) ──solo lectura──> Postgres del cliente
+                  ├─ catálogo (SQLite local)
+                  └─ resultados guardados (DuckDB embebido)
+```
+
+### Principios
+
+1. **Pocas herramientas.** Tres, con definiciones que sumen menos de 600 tokens.
+   Los conectores actuales gastan miles antes de la primera consulta.
+2. **Toda respuesta tiene presupuesto de tokens.** El agente lo fija; el
+   servidor nunca lo supera.
+3. **Los resultados se quedan en el servidor.** El agente recibe forma, muestra
+   y un identificador con el que seguir consultando.
+4. **SQL sigue siendo el lenguaje.** Los modelos ya lo dominan.
+5. **Los errores dicen cómo arreglarlos.**
+
+### Herramientas
+
+**`find(intent, budget=300)`** — descubre esquema por intención.
+
+Devuelve solo las tablas y columnas relevantes, con tipos, claves, rutas de
+join y valores de ejemplo en columnas de baja cardinalidad, más las notas
+guardadas sobre esos objetos.
+
+```
+find("ventas por cliente y país")
+
+orders(id pk, customer_id fk>customers.id, total numeric, status text, created_at ts) ~1.2M filas
+  status: 'P' 61% · 'C' 30% · 'X' 9%     nota: 'X' = cancelado
+customers(id pk, name text, country char(2)) ~48k filas
+join: orders.customer_id = customers.id
+```
+
+**`query(sql, budget=400, dry_run=false)`** — ejecuta en solo lectura.
+
+```
+r3 · 1.842 filas · 4 columnas · mostrando 20
+customer_id|name|country|total
+17|Acme|ES|10432.50
+…
+resumen: total mín 3,20 · máx 98.211 · media 2.140 | country 12 valores (ES 41 %, FR 22 %)
+siguiente: SELECT … FROM r3
+```
+
+- El resultado completo queda guardado como `r3`; el agente lo filtra, agrega
+  o pagina con otro `query` sobre `r3`, sin traerlo al contexto.
+- `dry_run` valida nombres y devuelve filas y coste estimados sin ejecutar.
+- Error típico: `columna "cliente" no existe en orders. Parecidas: customer_id.`
+
+**`note(about, text)`** — guarda lo aprendido sobre una tabla o columna
+("status 'X' = cancelado"). Aparece en futuros `find`, también en otras sesiones.
+
+### Componentes internos
+
+| Componente | Decisión para el MVP | Motivo |
+|---|---|---|
+| Lenguaje | Python 3.12, SDK oficial de MCP | `sqlglot` (análisis de SQL multi-dialecto) y el harness del benchmark están en Python |
+| Catálogo | Introspección de `information_schema`, `pg_stats` y comentarios; guardado en SQLite local | No requiere escribir en la BD del cliente; `pg_stats` da valores frecuentes sin consultar las tablas |
+| Búsqueda en catálogo | Léxica (BM25 sobre nombres, comentarios y notas) más expansión por claves foráneas | Sin dependencias externas; añadir embeddings solo si el benchmark muestra que falla la recuperación |
+| Resultados guardados | DuckDB embebido; límite de 1 M de filas por resultado | No necesita privilegio TEMP en el cliente; las consultas sobre `rN` no vuelven a tocar la BD |
+| Validación y errores | `sqlglot` para resolver nombres contra el catálogo antes de ejecutar | Sugerencias de corrección sin ida y vuelta a la BD |
+| Seguridad | Rol de solo lectura, `statement_timeout`, rechazo si el coste estimado supera un umbral | Mínimo razonable sin escrituras |
+| Conteo de tokens | Aproximación local en el servidor; conteo real del proveedor en el benchmark | El servidor no debe depender de una API externa |
+
+Limitación aceptada: una consulta sobre `rN` no puede mezclar tablas de la BD.
+
+### Fuera del MVP
+
+Escrituras, otros motores (Oracle, SQL Server), autenticación multiusuario,
+interfaz web, embeddings, capa de métricas.
+
+## 3. Benchmark
+
+### Conjuntos de tareas
+
+| Conjunto | Qué mide | Cómo se construye |
+|---|---|---|
+| **A. Esquema pequeño** | Que no empeoramos el caso fácil | BIRD Mini-Dev en Postgres (verificar que la versión Postgres sigue disponible) |
+| **B. Esquema ancho** | Descubrimiento de esquema | Las mismas preguntas, con todas las BD de BIRD fusionadas en una sola (decenas de tablas distractoras) |
+| **C. Resultados grandes** | Presupuesto y resultados guardados | 30-40 tareas propias cuya respuesta exige explorar resultados de miles de filas |
+
+Muestra: unas 150 preguntas de A/B estratificadas por dificultad, más el conjunto C.
+
+Comprobado el 2026-12-22: BIRD Mini-Dev sigue publicado para Postgres (500
+preguntas, licencia CC BY-SA 4.0) y su volcado carga las 11 bases de datos en
+**una sola** base de datos `BIRD`. Es decir, el conjunto B (esquema ancho) es
+el formato nativo; el conjunto A exigirá limitar el esquema visible por tarea.
+
+El agente entrega su respuesta con una herramienta `submit_sql` propia del
+harness, igual en todos los brazos; el harness ejecuta esa consulta y compara
+el resultado con el de referencia.
+
+### Brazos
+
+1. **Línea base:** conector MCP genérico de Postgres (el más usado en el momento de medir).
+2. **AgentDB completo.**
+3. **Ablaciones:** AgentDB sin `find` (con volcado de esquema) y AgentDB sin
+   presupuesto. Dicen qué pieza aporta el ahorro.
+
+Mismo bucle de agente, mismo modelo, mismo prompt de sistema, máximo 15 pasos,
+3 repeticiones por tarea. Repetir con un segundo modelo más pequeño.
+
+### Métricas
+
+- **Principal: tokens por tarea resuelta** = tokens totales (entrada + salida,
+  incluidas las definiciones de herramientas) / tareas correctas.
+- Tasa de acierto (el resultado coincide con el de la consulta de referencia).
+- Pasos por tarea, consultas fallidas, latencia, coste en dinero.
+- Los tokens se informan sin caché de prompts; el coste con caché, aparte.
+
+### Criterio de decisión
+
+| Resultado en el conjunto B | Decisión |
+|---|---|
+| ≥ 3 veces menos tokens, acierto igual o mejor | Seguir; publicar el benchmark |
+| Entre 2 y 3 veces | Seguir; revisar con las ablaciones qué mejorar |
+| < 2 veces, o el acierto baja más de 1 punto | Parar y replantear |
+
+En el conjunto A basta con no empeorar.
+
+### Línea base medida (2026-12-22)
+
+150 tareas de BIRD Mini-Dev (muestra estratificada, `bench/tasks/bird_sample150.jsonl`),
+Claude Haiku 5.5 con esfuerzo `medium`, ejecutado con el CLI de Claude Code
+(`--runner cli`), 1 repetición.
+
+| Métrica | naive (esquema + JSON) | DBHub |
+|---|---|---|
+| Acierto | 64 % (96/150) | 69 % (104/150) |
+| Tokens por tarea | 29.571 | 24.990 |
+| Tokens por tarea resuelta | 46.205 | 36.044 |
+| Entrada / salida por tarea | 28.757 / 813 | 23.820 / 1.169 |
+| Tokens de resultados de herramientas por tarea (aprox.) | 5.600 | 4.300 |
+| Pasos medios | 3,5 | 5,6 |
+
+Lecturas:
+
+- **El objetivo pasa a ser unos 8.000 tokens por tarea** (3 veces menos que
+  DBHub, el mejor de los dos) con al menos un 69 % de acierto.
+- **Los resultados de las consultas no son el gasto principal en BIRD:** son
+  menos del 20 % de los tokens y ninguna respuesta se recortó. El grueso es
+  contexto que se reenvía en cada paso. La palanca principal es **reducir
+  pasos**, no comprimir resultados. El conjunto C (resultados grandes) sigue
+  siendo necesario para probar el presupuesto de tokens.
+- **Unos 900 tokens por petición los añade Claude Code** en modo CLI (en torno
+  al 20 % del total con 5,6 pasos). En modo API no existen; habrá que repetir
+  la medición final con la API.
+- **Los fallos son casi todos de semántica, no de formato:** de 46 fallos de
+  DBHub, 22 dan valores distintos con las mismas dimensiones, 14 un número de
+  filas distinto, 7 un número de columnas distinto y 3 un resultado vacío.
+  Los valores de ejemplo y las notas de `find` atacan justo esto.
+- **Diez tareas engañaban:** la prueba de 10 tareas daba ventaja a naive; con
+  150 la ventaja es de DBHub en tokens y en acierto.
+
+### Resultados de AgentDB
+
+Mismas 150 tareas, mismo modelo y mismo modo que la línea base.
+
+| Versión | Acierto | Tokens por tarea | Tokens por tarea resuelta | Pasos | Frente a DBHub |
+|---|---|---|---|---|---|
+| DBHub (línea base) | 69 % | 24.990 | 36.044 | 5,6 | 1,00 |
+| AgentDB v1 | 68 % | 11.059 | 16.263 | 3,7 | 0,44 (2,3 veces menos) |
+| AgentDB v2 | 69 % | 10.510 | 15.306 | 3,7 | 0,42 (2,4 veces menos) |
+
+v1 (`find`, `query`, `note`) cae en la franja "entre 2 y 3 veces" del criterio
+de decisión: seguir y mejorar. Desglose de v1:
+
+- Pasos casi en el mínimo: 77 tareas en 3 pasos (buscar, consultar, responder)
+  y 55 en 4.
+- Unos 2.800 tokens de entrada por petición, la mitad contexto fijo (Claude
+  Code ~900, definiciones de herramientas ~385, pregunta). Los resultados de
+  herramientas son solo ~700 tokens por tarea.
+- Los fallos siguen siendo de semántica de los datos.
+
+v2 ataca ambas cosas: respuestas en texto plano en vez de JSON escapado,
+descripciones más cortas, `find` con presupuesto de 600, y búsqueda de los
+valores literales de la intención en las columnas de texto.
+
+Resultado de v2: 5 % menos de tokens que v1 y una tarea más resuelta. La
+búsqueda de valores resuelve casos concretos (la tarea 77, que necesitaba
+`'K-9'` en `schools.gsserved`) pero no mueve el acierto global.
+
+Contexto fijo por petición, medido con una petición mínima en modo CLI:
+
+| Brazo | Tokens fijos por petición | De ellos, definiciones de herramientas |
+|---|---|---|
+| Sin herramientas (solo Claude Code + prompt) | 735 | 0 |
+| naive (2 herramientas) | 1.270 | 535 |
+| DBHub (2 herramientas) | 1.617 | 882 |
+| AgentDB (3 herramientas) | 1.552 | 817 |
+| AgentDB sin `note` (2 herramientas) | 1.431 | 696 |
+
+Claude Code envuelve cada herramienta MCP con su propio texto, así que cada
+herramienta cuesta bastante más que su descripción. En v2 el contexto fijo es
+el 58 % de los 2.668 tokens de entrada por petición. De ese fijo, AgentDB solo
+controla las definiciones; los 735 tokens base desaparecen en modo API.
+
+Advertencia de método: la búsqueda de `find` se ajustó mirando estas 150
+tareas. Fuera de la muestra cubre todas las tablas necesarias en el 55 % de
+las tareas frente al 61 % dentro. La medición definitiva debe hacerse con
+tareas no vistas.
+
+### Medición en tareas no vistas (2026-12-22)
+
+151 tareas de BIRD Mini-Dev disjuntas de la muestra de ajuste
+(`bench/tasks/bird_holdout150.jsonl`, misma estratificación: 45 simple,
+75 moderate, 31 challenging). Nada de AgentDB se ajustó mirando estas tareas.
+Haiku 5.5, esfuerzo medio, modo CLI, una repetición.
+
+| Brazo | Acierto | Tokens/tarea | Tokens/tarea resuelta | Pasos | Coste | Ratio tokens vs DBHub |
+|---|---|---|---|---|---|---|
+| DBHub | 64 % (96) | 24.989 | 39.306 | 5,4 | 0,34 $ | 1,00 |
+| AgentDB | 61 % (92) | 11.029 | 18.101 | 3,8 | 0,15 $ | 0,44 |
+| AgentDB sin `note` | 56 % (84) | 10.711 | 19.254 | 3,8 | 0,15 $ | 0,43 |
+
+Por dificultad (resueltas / tokens por tarea):
+
+| | DBHub | AgentDB | AgentDB sin `note` |
+|---|---|---|---|
+| simple (45) | 36 / 18.708 | 36 / 9.302 | 31 / 8.489 |
+| moderate (75) | 43 / 27.458 | 42 / 11.853 | 39 / 11.654 |
+| challenging (31) | 17 / 28.132 | 14 / 11.537 | 14 / 11.652 |
+
+DBHub y AgentDB resuelven las mismas 87 tareas; 9 solo DBHub y 5 solo
+AgentDB. Las herramientas de AgentDB devolvieron 372.000 caracteres frente a
+2,4 millones de DBHub, con 417 llamadas frente a 661.
+
+Lectura:
+
+- **La reducción de tokens se mantiene fuera de la muestra**: 2,3x menos por
+  tarea y 2,2x menos por tarea resuelta. Es casi la misma que en la muestra de
+  ajuste (0,42), así que no es sobreajuste.
+- **No llega al umbral de 3x** del criterio de decisión: el resultado cae en
+  "seguir y mejorar". Parte del margen está fuera de AgentDB: en modo CLI cada
+  petición carga unos 735 tokens de Claude Code iguales para todos los brazos.
+  En modo API (pendiente, requiere clave) el ratio debería acercarse a 3x.
+- **Acierto 3 puntos por debajo de DBHub** (4 tareas de 151). Con una sola
+  repetición es compatible con ruido (9 frente a 5 tareas exclusivas), pero la
+  pérdida se concentra en challenging (14 frente a 17): consultas con varias
+  tablas, donde `find` aún no cubre todas las necesarias en el 45 % de los casos.
+  No se cumple la condición "acierto no peor que −1 punto"; hay que confirmarlo
+  con repeticiones antes de darlo por real.
+- **Quitar `note` ahorró solo un 3 % de tokens** y el acierto cayó 5 puntos.
+  `note` apenas se usa en tareas sueltas, así que la caída es probablemente
+  variación entre ejecuciones; indica que el ruido de una repetición ronda los
+  ±5 puntos. Conclusión práctica: el ahorro no compensa; se mantiene `note`.
+
+Siguiente iteración, por orden de impacto esperado:
+
+1. Medir en modo API (sin el contexto de Claude Code) y con 3 repeticiones
+   para separar señal de ruido en el acierto.
+2. Mejorar la cobertura de `find` en consultas de varias tablas (incluir el
+   camino de joins completo cuando la intención menciona entidades de tablas
+   distintas), validando solo con la muestra de ajuste y midiendo de nuevo en
+   la no vista.
+3. Probar un modelo más capaz (Sonnet u Opus): el ahorro relativo debería
+   mantenerse y el acierto subir en ambos brazos.
+
+## 4. Orden de trabajo
+
+1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el
+   conector genérico. Se hace primero: sin esos números no hay objetivo.
+2. **`query`** con presupuesto y resultados guardados.
+3. **`find`** con catálogo e introspección.
+4. Errores accionables y **`note`**.
+5. Ablaciones e informe.
+
+```
+agentdb/        servidor MCP (catalog.py, results.py, tools.py, server.py)
+bench/          harness, carga de datos, tareas del conjunto C
+bench/reports/  resultados por ejecución
+```
+
+## 5. Riesgos del diseño
+
+- **La línea base puede ser ya eficiente en esquemas pequeños.** Por eso el
+  criterio se aplica al conjunto B.
+- **El conjunto B es sintético.** Fusionar BD no reproduce un esquema
+  empresarial real; habrá que validar después con uno de verdad.
+- **Las respuestas de referencia de BIRD tienen errores conocidos.** Afecta
+  por igual a todos los brazos, pero añade ruido a la tasa de acierto.
+- **`note` puede guardar conclusiones erróneas** que contaminen sesiones
+  futuras. En el MVP las notas se muestran marcadas como tales y se pueden borrar.

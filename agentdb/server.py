@@ -1,0 +1,142 @@
+"""Servidor MCP de AgentDB.
+
+    AGENTDB_DSN=postgresql://... python -m agentdb.server
+
+Las notas viven en memoria del proceso salvo que se defina AGENTDB_NOTES con
+la ruta de un fichero JSON donde persistirlas. AGENTDB_TOOLS (p. ej. "find,query")
+limita las herramientas expuestas.
+"""
+import difflib
+import json
+import os
+import re
+from pathlib import Path
+
+import psycopg
+from mcp.server.mcpserver import MCPServer
+
+from .catalog import Catalog, quote_ident
+from .render import render_find, render_result
+from .results import MAX_ROWS, ResultStore
+from . import values
+
+DSN = os.environ["AGENTDB_DSN"]
+NOTES_FILE = os.environ.get("AGENTDB_NOTES")
+TIMEOUT_MS = int(os.environ.get("AGENTDB_TIMEOUT_MS", "30000"))
+
+mcp = MCPServer("agentdb")
+catalog = Catalog.load(DSN)
+store = ResultStore()
+
+if NOTES_FILE and Path(NOTES_FILE).exists():
+    for item in json.loads(Path(NOTES_FILE).read_text(encoding="utf-8")):
+        catalog.add_note(item["about"], item["text"])
+
+
+# ---------- errores accionables ----------
+
+def _suggest(missing: str) -> str:
+    """Identificadores reales parecidos a uno que no existe."""
+    missing = missing.strip('"').split(".")[-1]
+    candidates = {}
+    for table, columns in catalog.all_identifiers().items():
+        candidates[table.lower()] = quote_ident(table)
+        for c in columns:
+            candidates.setdefault(c.lower(), f"{quote_ident(table)}.{quote_ident(c)}")
+            candidates[f"{table}.{c}".lower()] = f"{quote_ident(table)}.{quote_ident(c)}"
+    exact = [v for k, v in candidates.items() if k == missing.lower() or k.endswith("." + missing.lower())]
+    close = difflib.get_close_matches(missing.lower(), list(candidates), n=4, cutoff=0.6)
+    found = list(dict.fromkeys(exact + [candidates[k] for k in close]))[:4]
+    return f" Similar: {', '.join(found)}." if found else ""
+
+
+def _error_text(e: Exception, sql: str = "") -> str:
+    msg = str(e).strip().splitlines()[0]
+    m = re.search(r'(?:column|relation) "?([^"\s]+(?:"\."[^"]+)?)"? does not exist', msg)
+    if m:
+        msg += _suggest(m.group(1))
+        if re.search(r"[A-Z ()-]", m.group(1)):
+            msg += " Mixed-case or spaced names need double quotes."
+    elif "syntax error" in msg:
+        msg += _quote_hint(sql)
+    return "Error: " + msg
+
+
+def _quote_hint(sql: str) -> str:
+    """Nombres con espacios o mayúsculas escritos sin comillas."""
+    low = sql.lower()
+    hits = []
+    for table, columns in catalog.all_identifiers().items():
+        for c in columns:
+            if quote_ident(c) == c:
+                continue
+            words = c.split()
+            probe = " ".join(words[:2]).lower() if len(words) > 1 else c.lower()
+            i = low.find(probe)
+            if i >= 0 and (i == 0 or sql[i - 1] != '"'):
+                hits.append(quote_ident(c))
+    hits = list(dict.fromkeys(hits))[:4]
+    return f" Names with spaces need double quotes, e.g. {', '.join(hits)}." if hits else ""
+
+
+# ---------- herramientas ----------
+
+def find(intent: str, budget: int = 600) -> str:
+    """Call first. Returns relevant tables/columns as exact SQL identifiers, keys, joins, frequent values and where literal values from the intent appear. Name a table to see all its columns. budget = max tokens."""
+    lits = values.literals(intent)
+    hits = None
+    if lits:
+        candidates = list(dict.fromkeys(catalog.select(intent) + [n for n, _ in catalog.search(intent)[:3]]))
+        hits = values.locate(DSN, catalog, candidates, lits)
+    return render_find(catalog, intent, max(200, budget), hits)
+
+
+def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
+    """Run read-only PostgreSQL. Big results are summarized and kept as rN (query with SELECT ... FROM rN, SQLite). dry_run validates only."""
+    budget = max(100, budget)
+    if store.refers_to_saved(sql):
+        try:
+            names, rows = store.query(sql)
+        except Exception as e:
+            return "Error: " + str(e)
+        return render_result(store.save(names, rows), names, rows, budget, capped=False)
+
+    options = f"-c statement_timeout={TIMEOUT_MS} -c default_transaction_read_only=on"
+    try:
+        with psycopg.connect(DSN, autocommit=True, options=options) as conn:
+            if dry_run:
+                plan = conn.execute("EXPLAIN (FORMAT JSON) " + sql).fetchone()[0][0]["Plan"]
+                return f"Valid. Estimated rows: {int(plan.get('Plan Rows', 0))}, cost {plan.get('Total Cost')}."
+            cur = conn.execute(sql)
+            if not cur.description:
+                return "OK (no rows returned)."
+            names = [d.name for d in cur.description]
+            rows = cur.fetchmany(MAX_ROWS)
+            capped = cur.fetchone() is not None
+    except psycopg.Error as e:
+        return _error_text(e, sql)
+    return render_result(store.save(names, rows), names, rows, budget, capped)
+
+
+def note(about: str, text: str) -> str:
+    """Save a fact about a table or column (about='orders.status', text="'X' = cancelled"); shown in later find results."""
+    table = catalog.add_note(about, text)
+    if not table:
+        return "Error: unknown table." + _suggest(about.split(".", 1)[0])
+    if NOTES_FILE:
+        path = Path(NOTES_FILE)
+        items = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        items.append({"about": about, "text": text})
+        path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    return "Noted."
+
+
+# AGENTDB_TOOLS limita las herramientas expuestas (cada una cuesta contexto en
+# cada petición del agente). Por defecto, todas.
+ENABLED = [t.strip() for t in os.environ.get("AGENTDB_TOOLS", "find,query,note").split(",") if t.strip()]
+for _fn in (find, query, note):
+    if _fn.__name__ in ENABLED:
+        mcp.add_tool(_fn, structured_output=False)
+
+if __name__ == "__main__":
+    mcp.run()
