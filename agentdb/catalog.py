@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 import psycopg
+from psycopg import sql as q
 
 SAFE_IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 WORD = re.compile(r"[A-Za-z][a-z]*|[A-Z]+(?![a-z])|\d+")
@@ -18,6 +19,11 @@ STOP = {
     "with", "by", "from", "that", "their", "its", "his", "her", "as", "at", "it", "this", "than",
     "please", "find", "number", "count", "total", "average", "among", "between", "each", "per",
 }
+
+
+NUMERIC = {"int", "bigint", "smallint", "numeric", "real", "float8"}
+GENERIC_COLUMNS = {"id", "name", "code", "type", "date", "description", "status", "title", "text",
+                   "value", "year", "url", "comment", "notes"}
 
 
 def quote_ident(name: str) -> str:
@@ -70,6 +76,30 @@ class Table:
         return next((c for c in self.columns if c.name == name), None)
 
 
+def _singulars(table: str) -> set[str]:
+    """Formas del nombre de tabla que pueden prefijar una columna: sets -> set, countries -> country."""
+    t = table.lower()
+    out = {t}
+    if t.endswith("ies"):
+        out.add(t[:-3] + "y")
+    elif t.endswith("s") and not t.endswith("ss"):
+        out.add(t[:-1])
+    return out
+
+
+def _values_included(dsn: str, a: str, ac: str, b: str, bc: str) -> bool:
+    """¿Están en b.bc al menos el 95 % de una muestra de valores distintos de a.ac?"""
+    stmt = q.SQL("SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM {b} WHERE {b}.{bc} = s.v)) "
+                 "FROM (SELECT DISTINCT {ac} AS v FROM {a} WHERE {ac} IS NOT NULL LIMIT 300) s").format(
+        a=q.Identifier(a), ac=q.Identifier(ac), b=q.Identifier(b), bc=q.Identifier(bc))
+    try:
+        with psycopg.connect(dsn, autocommit=True, options="-c statement_timeout=3000") as conn:
+            total, inside = conn.execute(stmt).fetchone()
+    except psycopg.Error:
+        return False
+    return total > 0 and inside >= 0.95 * total
+
+
 def _parse_pg_array(text: str | None) -> list[str]:
     """Convierte la representación textual de un anyarray ('{a,"b c"}') en lista."""
     if not text or text[0] != "{":
@@ -93,7 +123,7 @@ def _parse_pg_array(text: str | None) -> list[str]:
 
 
 class Catalog:
-    def __init__(self, tables: dict[str, Table]):
+    def __init__(self, tables: dict[str, Table], dsn: str | None = None):
         self.tables = tables
         self.joins: list[tuple[str, str, str, str]] = []   # (tabla, col, tabla_ref, col_ref)
         for t in tables.values():
@@ -101,7 +131,62 @@ class Catalog:
                 if c.fk:
                     rt, rc = c.fk.split(".", 1)
                     self.joins.append((t.name, c.name, rt, rc))
+        self.inferred: set[tuple[str, str, str, str]] = set()
+        self._infer_joins(dsn)
         self._build_index()
+
+    def _infer_joins(self, dsn: str | None) -> None:
+        """Joins sin clave foránea declarada, deducidos por nombre.
+
+        Una columna apunta a la clave (o columna única) de otra tabla si se llama
+        igual (uuid, CustomerID) o si es el singular de la tabla más la clave
+        (setCode -> sets.code, country_id -> country.id). Tipos compatibles.
+        No une dos grupos de tablas que ya tienen joins declarados entre sí, y con
+        conexión comprueba que casi todos los valores de la columna existen en la otra.
+        """
+        def family(dtype: str) -> str:
+            return "text" if dtype in ("text", "varchar", "char") else "num" if dtype in NUMERIC else dtype
+
+        def compact(name: str) -> str:
+            return re.sub(r"[^a-z0-9]", "", name.lower())
+
+        targets = []
+        for t in self.tables.values():
+            for c in t.columns:
+                unique = c.pk or (t.rows > 0 and c.n_distinct is not None and c.n_distinct >= 0.95 * t.rows)
+                if unique and sum(x.pk for x in t.columns) <= 1:
+                    targets.append((t.name, c))
+        linked = {frozenset((a, b)) for a, _, b, _ in self.joins}
+        declared = {t: frozenset(self.component(t)) for t in self.tables}
+        found = []
+        for t in self.tables.values():
+            for c in t.columns:
+                if c.fk:
+                    continue
+                matches = []
+                same_matches, table_matches = [], []
+                for rt, rc in targets:
+                    if rt == t.name or family(rc.type) != family(c.type):
+                        continue
+                    keylike = rc.pk or re.search(r"(id|code|key|uuid|ref|no)$", compact(rc.name))
+                    separate = (declared[t.name] != declared[rt]
+                                and len(declared[t.name]) > 1 and len(declared[rt]) > 1)
+                    if (c.name.lower() == rc.name.lower() and compact(c.name) not in GENERIC_COLUMNS
+                            and keylike and not c.pk and not separate):
+                        same_matches.append((rt, rc.name))
+                    # El nombre de la tabla dentro de la columna es indicio fuerte: puede unir grupos separados.
+                    elif compact(c.name) in {compact(f) + compact(rc.name) for f in _singulars(rt)} and not c.pk:
+                        table_matches.append((rt, rc.name))
+                matches = same_matches or table_matches
+                if 1 <= len(matches) <= 2:
+                    for rt, rc in matches:
+                        if frozenset((t.name, rt)) not in linked:
+                            found.append((t.name, c.name, rt, rc))
+        if dsn and found:
+            found = [j for j in found if _values_included(dsn, *j)]
+        for j in found:
+            self.joins.append(j)
+            self.inferred.add(j)
 
     # ---------- carga ----------
 
@@ -158,7 +243,7 @@ class Catalog:
             bounds = _parse_pg_array(hist)
             if bounds:
                 col.bounds = (bounds[0], bounds[-1])
-        return cls(tables)
+        return cls(tables, dsn)
 
     # ---------- notas ----------
 
@@ -226,8 +311,13 @@ class Catalog:
         ranked = sorted(scores.items(), key=lambda kv: -kv[1])
         if not ranked:
             return ranked
-        # Las tablas que no se pueden unir con la mejor pesan la mitad.
-        component = self.component(ranked[0][0])
+        # Las tablas que no se pueden unir con el grupo más probable pesan la mitad.
+        # El grupo se elige sumando las puntuaciones de sus tablas, no solo por la mejor.
+        totals: dict[frozenset, float] = {}
+        for n, sc in ranked[:10]:
+            key = frozenset(self.component(n))
+            totals[key] = totals.get(key, 0.0) + sc
+        component = max(totals, key=totals.get)
         ranked = [(n, s if n in component else s * 0.5) for n, s in ranked]
         return sorted(ranked, key=lambda kv: -kv[1])
 
@@ -280,30 +370,44 @@ class Catalog:
         return out[::-1] if len(out) < max_len else []
 
     def select(self, intent: str, max_tables: int = 4) -> list[str]:
-        """Tablas que cubren la intención: la mejor, más las que aportan términos nuevos, más las intermedias."""
+        """Tablas que cubren la intención, todas del mismo grupo unible.
+
+        Empieza por la mejor según la búsqueda; añade las que nombra la intención,
+        las que aportan términos nuevos y las vecinas por join con algún término;
+        al final, las intermedias para poder unirlas.
+        """
         ranked = self.search(intent)
         if not ranked:
             return []
         terms = self.intent_terms(intent)
-        named = self.named_tables(intent)
-        chosen = named[:max_tables] or [ranked[0][0]]
+        top_name, top_score = ranked[0]
+        component = self.component(top_name)
+        score = dict(ranked)
+        chosen = [top_name]
+        for n in self.named_tables(intent):
+            if n not in chosen and n in component and len(chosen) < max_tables:
+                chosen.append(n)
         covered = set().union(*(self.hits(t, terms) for t in chosen))
-        component = self.component(chosen[0])
-        candidates = [n for n, _ in ranked[1:12]]
+
+        def gain(n: str) -> float:
+            g = sum(self.weight(t) for t in self.hits(n, terms) - covered)
+            return g + score.get(n, 0.0) / top_score
+
+        candidates = [n for n, _ in ranked[1:12] if n in component]
         while len(chosen) < max_tables:
-            best, best_gain = None, 0.0
-            for n in candidates:
-                if n in chosen:
-                    continue
-                gain = sum(self.weight(t) for t in self.hits(n, terms) - covered)
-                if n not in component:
-                    gain *= 0.4
-                if gain > best_gain:
-                    best, best_gain = n, gain
-            if not best or best_gain < 0.8:
+            pool = [n for n in candidates if n not in chosen]
+            best = max(pool, key=gain, default=None)
+            if not best or gain(best) < 1.2:
                 break
             chosen.append(best)
             covered |= self.hits(best, terms)
+        # Vecinas directas con algún término de la intención (la tabla de idiomas de cards, etc.).
+        for t in list(chosen):
+            for nb in sorted(self.neighbors(t), key=lambda n: -score.get(n, 0.0)):
+                if len(chosen) >= max_tables + 1:
+                    break
+                if nb not in chosen and score.get(nb, 0.0) >= 0.25 * top_score:
+                    chosen.append(nb)
         # Tablas intermedias para que lo elegido se pueda unir.
         for t in list(chosen[1:]):
             for mid in self.path(chosen[0], t):
@@ -347,7 +451,8 @@ class Catalog:
         lines = []
         for a, ac, b, bc in self.joins:
             if a in chosen and b in chosen:
-                lines.append(f"{quote_ident(a)}.{quote_ident(ac)} = {quote_ident(b)}.{quote_ident(bc)}")
+                guess = " (inferred)" if (a, ac, b, bc) in self.inferred else ""
+                lines.append(f"{quote_ident(a)}.{quote_ident(ac)} = {quote_ident(b)}.{quote_ident(bc)}{guess}")
         return sorted(set(lines))
 
     def all_identifiers(self) -> dict[str, list[str]]:

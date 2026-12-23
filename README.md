@@ -22,11 +22,23 @@ Tres herramientas:
 Cada herramienta ocupa contexto en todas las peticiones del agente: unos 120
 tokens en el caso de `note`.
 
-El catálogo se construye solo con metadatos (`information_schema`, `pg_catalog`,
-`pg_stats`): no lee filas de las tablas. La búsqueda de valores sí las lee: un
-recorrido por tabla candidata, solo en tablas de hasta 300.000 filas y con un
-límite de 1,5 segundos. Los presupuestos se miden en tokens aproximados
-(caracteres / 3,5).
+El catálogo se construye con metadatos (`information_schema`, `pg_catalog`,
+`pg_stats`). Donde faltan claves foráneas declaradas, deduce joins por nombre
+(`uuid` → `cards.uuid`, `setCode` → `sets.code`, `country_id` → `country.id`) y
+solo los acepta si al menos el 95 % de una muestra de 300 valores existe en la
+tabla destino; `find` los marca como `(inferred)`. `find` elige tablas de un
+solo grupo unible por joins.
+
+La búsqueda de valores lee filas: un recorrido por tabla candidata, solo en
+tablas de hasta 300.000 filas y con un límite de 1,5 segundos. Los presupuestos
+se miden en tokens aproximados (caracteres / 3,5).
+
+Para medir sin modelo (y sin coste) si `find` muestra todas las tablas que usa
+la consulta de referencia:
+
+```powershell
+.\.venv\Scripts\python.exe -m bench.coverage bench/tasks/bird_sample150.jsonl -v
+```
 
 | Fichero | Función |
 |---|---|

@@ -58,7 +58,8 @@ def _compact_line(col: Column) -> str:
     return " ".join(parts)
 
 
-def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: bool, compact: bool = False) -> str:
+def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: bool, compact: bool = False,
+                 list_others: bool = True, terse: bool = False) -> str:
     t = catalog.tables[name]
     lines = [f"table {quote_ident(name)} (~{t.rows} rows)"]
     lines += [f"  note: {n}" for n in t.notes]
@@ -67,10 +68,12 @@ def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: boo
         if compact:
             lines.append(_column_line(c, t.rows) if c.name in matched else _compact_line(c))
         elif detail_all or c.pk or c.fk or c.name in matched:
-            lines.append(_column_line(c, t.rows))
+            lines.append(_compact_line(c) if terse else _column_line(c, t.rows))
         else:
             rest.append(quote_ident(c.name))
-    if rest:
+    if rest and not list_others:
+        lines.append(f"  (+{len(rest)} more columns; name the table to see all)")
+    elif rest:
         shown_rest = ", ".join(rest[:20]) + (f" (+{len(rest) - 20}; name the table to see all)" if len(rest) > 20 else "")
         lines.append(f"  other columns: {shown_rest}")
     return "\n".join(lines)
@@ -85,7 +88,9 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
     chosen = catalog.select(intent) if ranked else []
     # Una coincidencia exacta de un valor literal mete su tabla en la selección;
     # una parcial (p. ej. una palabra dentro de texto libre) solo cuenta si la tabla ya estaba.
-    value_hits = {lit: [h for h in hits if h[2] == "exact" or h[0] in chosen]
+    # Y solo si se puede unir con lo elegido.
+    group = catalog.component(chosen[0]) if chosen else set(catalog.tables)
+    value_hits = {lit: [h for h in hits if (h[2] == "exact" and h[0] in group) or h[0] in chosen]
                   for lit, hits in value_hits.items()}
     value_hits = {lit: hits for lit, hits in value_hits.items() if hits}
     value_cols: dict[str, set[str]] = {}
@@ -108,23 +113,35 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
             parts.append(f"'{lit}' in {where}")
         values_line = "\n\nvalues found: " + "; ".join(parts)
     limit = chars_for(budget) - len(values_line)
-    blocks, used, omitted = [], 0, []
     named = set(catalog.named_tables(intent))
+    # Formas de cada tabla, de la más completa a la mínima. Primero se garantiza
+    # la mínima para todas (en orden de relevancia) y luego se amplía mientras quepa.
+    forms: dict[str, list[str]] = {}
     for name in chosen:
         matched = catalog.column_matches(name, intent) | value_cols.get(name, set())
-        detail_all = name in named or len(catalog.tables[name].columns) <= 12
-        full = render_table(catalog, name, matched, detail_all=detail_all)
-        if used + len(full) <= limit:
-            block = full
-        elif name in named:
-            block = render_table(catalog, name, matched, detail_all=True, compact=True)
-        else:
-            block = render_table(catalog, name, matched, detail_all=False)
-        if blocks and used + len(block) > limit:
+        options = []
+        if name in named or len(catalog.tables[name].columns) <= 12:
+            options.append(render_table(catalog, name, matched, detail_all=True))
+            if name in named:
+                options.append(render_table(catalog, name, matched, detail_all=True, compact=True))
+        options.append(render_table(catalog, name, matched, detail_all=False))
+        options.append(render_table(catalog, name, matched, detail_all=False, list_others=False))
+        options.append(render_table(catalog, name, matched, detail_all=False, list_others=False, terse=True))
+        forms[name] = options
+    kept, used, omitted = [], 0, []
+    for name in chosen:
+        size = len(forms[name][-1]) + 2
+        if kept and used + size > limit:
             omitted.append(name)
             continue
-        blocks.append(block)
-        used += len(block) + 2
+        kept.append(name)
+        used += size
+    picked = {}
+    for name in kept:
+        used -= len(forms[name][-1]) + 2
+        picked[name] = next((f for f in forms[name] if used + len(f) + 2 <= limit), forms[name][-1])
+        used += len(picked[name]) + 2
+    blocks = [picked[n] for n in kept]
     shown = [n for n in chosen if n not in omitted]
     joins = catalog.join_lines(shown)
     out = "\n\n".join(blocks)

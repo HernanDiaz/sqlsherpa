@@ -275,6 +275,66 @@ Siguiente iteración, por orden de impacto esperado:
 3. Probar un modelo más capaz (Sonnet u Opus): el ahorro relativo debería
    mantenerse y el acierto subir en ambos brazos.
 
+### Iteración 3: cobertura de `find` (2026-12-23)
+
+Cambios, ajustados solo con la muestra de ajuste:
+
+- **Joins deducidos.** Varias bases de BIRD (y muchas reales) no declaran claves
+  foráneas. Se deducen por nombre (misma columna clave, o singular de la tabla
+  más su clave: `setCode` → `sets.code`) y se aceptan solo si el 95 % de una
+  muestra de valores existe en el destino. Salen 16, ninguno entre bases distintas.
+- **Un solo grupo unible.** `find` elige el grupo de tablas conectadas con más
+  puntuación (no solo la mejor tabla) y no mezcla tablas de otros grupos. Añade
+  vecinas directas con puntuación ≥ 25 % de la mejor.
+- **Presupuesto repartido.** Primero se garantiza una forma mínima de cada tabla
+  elegida y luego se amplían en orden de relevancia; una tabla ancha ya no
+  expulsa a las demás.
+- Los literales que son palabras de SQL de las pistas (`DIVIDE`, `IS NULL`) ya
+  no se buscan como valores.
+
+Cobertura sin modelo (`python -m bench.coverage`; tareas en que `find` muestra
+todas las tablas de la consulta de referencia, intención = pregunta + pista):
+
+| | Antes | Después | Caracteres medios de `find` |
+|---|---|---|---|
+| Muestra de ajuste | 56 % | 88 % | 1.698 → 1.551 |
+| Muestra no vista | 52 % | 88 % | 1.714 → 1.521 |
+
+Medición con modelo en las 151 tareas no vistas, **2 repeticiones por brazo**
+(Haiku 5.5, CLI):
+
+| Brazo | Acierto | Tokens/tarea | Tokens/tarea resuelta | Pasos | Coste (2 rep.) |
+|---|---|---|---|---|---|
+| DBHub | 61,6 % (96 + 90) | 25.549 | 41.483 | 5,4 | 0,69 $ |
+| AgentDB v3 | 60,3 % (91 + 91) | 9.698 | 16.092 | 3,5 | 0,25 $ |
+| Ratio AgentDB / DBHub | −1,3 puntos | **0,38 (2,6x)** | **0,39 (2,6x)** | 0,64 | 0,36 |
+
+Por dificultad (DBHub / AgentDB): simple 79 % / 77 %, moderate 55 % / 55 %,
+challenging 53 % / 48 %.
+
+Lectura:
+
+- AgentDB v3 gasta un 12 % menos que v2 en las mismas tareas, con el mismo
+  acierto. La reducción frente a DBHub pasa de 2,3x a 2,6x.
+- La diferencia de acierto se reduce a 1,3 puntos, en el límite del criterio
+  (−1 punto). El ruido entre repeticiones es de ±4 tareas en DBHub (96 y 90)
+  y 0 en AgentDB (91 y 91).
+- Mejor cobertura no subió el acierto: con Haiku el techo está en interpretar
+  la pregunta. En las 5 tareas que DBHub resolvió y AgentDB falló dos veces,
+  AgentDB tenía las tablas correctas; falló por columnas de más, `COUNT DISTINCT`
+  frente a `COUNT` o una columna equivalente pero distinta a la de referencia.
+- Decisión: sigue en "seguir y mejorar" (2,6x < 3x). El margen que falta está
+  sobre todo en el contexto fijo (en CLI, 735 tokens de Claude Code por petición
+  que AgentDB no controla) y en el número de pasos (3,5; el mínimo es 2).
+
+Siguiente:
+
+1. Modo API con clave (mide el ahorro sin el contexto de Claude Code).
+2. Reducir pasos: que `find` devuelva ya la consulta lista para validar
+   (`dry_run`) o una muestra de filas de las tablas elegidas, para que el
+   agente no necesite una exploración extra.
+3. Modelo más capaz para separar los fallos de interpretación de los de esquema.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el

@@ -23,7 +23,13 @@ PROPER = re.compile(r"\b([A-Z][\w'.&-]*(?:\s+(?:de|del|la|of|and|&)?\s*[A-Z][\w'
 CODE = re.compile(r"\b([A-Za-z]+-?\d[\w-]*|\d+-[A-Za-z][\w-]*)\b")
 SKIP = {"What", "Which", "Who", "How", "List", "Give", "Show", "Find", "Name", "Please", "Among", "For",
         "In", "Of", "The", "Is", "Are", "Calculate", "Indicate", "State", "Tell", "When", "Where",
-        "Provide", "Identify", "Count", "Mention", "Write", "Describe", "Consider", "Rank", "Compare"}
+        "Provide", "Identify", "Count", "Mention", "Write", "Describe", "Consider", "Rank", "Compare",
+        "There", "This", "That", "Also", "Lists", "Indicates", "Percentage", "Under", "Total"}
+# Palabras de SQL que aparecen en las pistas ("DIVIDE(SUM(...))", "IS NULL"): no son valores.
+SQL_WORDS = {"AND", "OR", "NOT", "NULL", "IS", "IN", "AS", "ON", "BY", "ORDER", "GROUP", "IS NULL", "IS NOT NULL", "SUM", "AVG", "COUNT", "MAX", "MIN",
+             "DIVIDE", "CAST", "CASE", "WHEN", "THEN", "ELSE", "END", "WHERE", "SELECT", "FROM", "LIKE",
+             "BETWEEN", "DISTINCT", "SUBSTR", "STRFTIME", "IIF", "REAL", "INTEGER", "ORDER BY", "GROUP BY",
+             "LIMIT", "DESC", "ASC", "TRUE", "FALSE"}
 
 
 def literals(intent: str) -> list[str]:
@@ -41,7 +47,7 @@ def literals(intent: str) -> list[str]:
     seen, result = set(), []
     for lit in out:
         key = lit.strip().lower()
-        if key and key not in seen and not key.isdigit():
+        if key and key not in seen and not key.isdigit() and not all(w.upper() in SQL_WORDS for w in lit.split()):
             seen.add(key)
             result.append(lit.strip())
     return result[:MAX_LITERALS]
