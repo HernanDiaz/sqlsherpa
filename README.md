@@ -15,10 +15,10 @@ Tres herramientas:
 | Herramienta | Qué hace |
 |---|---|
 | `find(intent, budget=600)` | Devuelve solo las tablas y columnas relevantes para la intención, con los identificadores tal como hay que escribirlos, claves, joins, filas aproximadas y valores frecuentes. Además localiza en qué columnas aparecen los valores literales de la intención ("Fresno", `K-9`, `'EUR'`). Si la intención nombra una tabla, la describe entera. |
-| `query(sql, budget=300, dry_run=false)` | Ejecuta en solo lectura y devuelve una tabla compacta dentro del presupuesto. Los resultados grandes se resumen y se guardan como `rN`, consultables con `SELECT ... FROM rN` (sintaxis SQLite). Los errores sugieren los nombres correctos. |
+| `query(sql, budget=300, dry_run=false)` | Ejecuta en solo lectura. Si el resultado cabe en unos 4.000 caracteres lo devuelve completo en JSON; si no, una tabla compacta dentro del presupuesto. Los resultados grandes se resumen y se guardan como `rN`, consultables con `SELECT ... FROM rN` (sintaxis SQLite). Los errores sugieren los nombres correctos. |
 | `note(about, text)` | Guarda un dato aprendido sobre una tabla o columna; aparece en los siguientes `find`. En memoria del proceso, o en el fichero JSON de `AGENTDB_NOTES`. |
 
-`AGENTDB_TOOLS` limita las herramientas expuestas (por ejemplo `find,query`).
+`AGENTDB_TOOLS` limita las herramientas expuestas (por ejemplo `find,query`). `AGENTDB_RESULT_FORMAT=compact` usa siempre la tabla compacta; `AGENTDB_FIND_STYLE=rows` es la variante de `find` con filas de ejemplo.
 Cada herramienta ocupa contexto en todas las peticiones del agente: unos 120
 tokens en el caso de `note`.
 

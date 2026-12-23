@@ -87,14 +87,13 @@ def _singulars(table: str) -> set[str]:
     return out
 
 
-def _values_included(dsn: str, a: str, ac: str, b: str, bc: str) -> bool:
+def _values_included(conn, a: str, ac: str, b: str, bc: str) -> bool:
     """¿Están en b.bc al menos el 95 % de una muestra de valores distintos de a.ac?"""
     stmt = q.SQL("SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM {b} WHERE {b}.{bc} = s.v)) "
                  "FROM (SELECT DISTINCT {ac} AS v FROM {a} WHERE {ac} IS NOT NULL LIMIT 300) s").format(
         a=q.Identifier(a), ac=q.Identifier(ac), b=q.Identifier(b), bc=q.Identifier(bc))
     try:
-        with psycopg.connect(dsn, autocommit=True, options="-c statement_timeout=3000") as conn:
-            total, inside = conn.execute(stmt).fetchone()
+        total, inside = conn.execute(stmt).fetchone()
     except psycopg.Error:
         return False
     return total > 0 and inside >= 0.95 * total
@@ -183,7 +182,11 @@ class Catalog:
                         if frozenset((t.name, rt)) not in linked:
                             found.append((t.name, c.name, rt, rc))
         if dsn and found:
-            found = [j for j in found if _values_included(dsn, *j)]
+            try:
+                with psycopg.connect(dsn, autocommit=True, options="-c statement_timeout=3000") as conn:
+                    found = [j for j in found if _values_included(conn, *j)]
+            except psycopg.Error:
+                found = []
         for j in found:
             self.joins.append(j)
             self.inferred.add(j)

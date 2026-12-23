@@ -13,16 +13,26 @@ import re
 from pathlib import Path
 
 import psycopg
+from psycopg import sql as psql
 from mcp.server.mcpserver import MCPServer
 
 from .catalog import Catalog, quote_ident
-from .render import render_find, render_result
+from .render import fmt_value, render_find, render_result
 from .results import MAX_ROWS, ResultStore
 from . import values
 
 DSN = os.environ["AGENTDB_DSN"]
 NOTES_FILE = os.environ.get("AGENTDB_NOTES")
 TIMEOUT_MS = int(os.environ.get("AGENTDB_TIMEOUT_MS", "30000"))
+# "stats" (estadísticas en todas las columnas detalladas) o "rows" (solo en las pedidas, más filas de ejemplo).
+FIND_STYLE = os.environ.get("AGENTDB_FIND_STYLE", "stats")
+# Formato de los resultados de query:
+#   "json" (por defecto): filas completas en JSON si caben en JSON_MAX_CHARS; si no, resumen + rN.
+#   "compact": siempre tabla compacta con presupuesto, resumen y rN.
+#   "table": tabla Markdown completa hasta 50 filas (variante de diagnóstico).
+# Con Sonnet, el formato compacto hacía que el agente reinterpretara la respuesta (-3 puntos).
+RESULT_FORMAT = os.environ.get("AGENTDB_RESULT_FORMAT", "json")
+JSON_MAX_CHARS = 4000
 
 mcp = MCPServer("agentdb")
 catalog = Catalog.load(DSN)
@@ -88,7 +98,18 @@ def find(intent: str, budget: int = 600) -> str:
     if lits:
         candidates = list(dict.fromkeys(catalog.select(intent) + [n for n, _ in catalog.search(intent)[:3]]))
         hits = values.locate(DSN, catalog, candidates, lits)
-    return render_find(catalog, intent, max(200, budget), hits)
+    return render_find(catalog, intent, max(200, budget), hits, style=FIND_STYLE, sampler=_sample_rows)
+
+
+def _sample_rows(table: str, columns: list[str]) -> list[tuple]:
+    stmt = psql.SQL("SELECT {} FROM {} LIMIT 3").format(
+        psql.SQL(", ").join(psql.Identifier(c) for c in columns), psql.Identifier(table))
+    options = "-c statement_timeout=2000 -c default_transaction_read_only=on"
+    try:
+        with psycopg.connect(DSN, autocommit=True, options=options) as conn:
+            return conn.execute(stmt).fetchall()
+    except psycopg.Error:
+        return []
 
 
 def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
@@ -115,6 +136,16 @@ def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
             capped = cur.fetchone() is not None
     except psycopg.Error as e:
         return _error_text(e, sql)
+    if RESULT_FORMAT == "table" and not capped and len(rows) <= 50:
+        # Tabla Markdown con todas las filas, sin cabecera rN: el resultado es la respuesta tal cual.
+        head = "| " + " | ".join(names) + " |"
+        body = "\n".join("| " + " | ".join(fmt_value(v) for v in r) + " |" for r in rows)
+        return f"{len(rows)} rows\n{head}\n{body}" if rows else "0 rows"
+    if RESULT_FORMAT == "json" and not capped:
+        text = json.dumps({"rows": [dict(zip(names, r)) for r in rows], "count": len(rows)},
+                          ensure_ascii=False, default=str, indent=2)
+        if len(text) <= JSON_MAX_CHARS:
+            return text
     return render_result(store.save(names, rows), names, rows, budget, capped)
 
 

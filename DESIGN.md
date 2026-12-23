@@ -379,6 +379,66 @@ Siguiente, para decidir:
    razonables. Una evaluación más tolerante (por ejemplo, aceptar columnas
    extra) cambiaría las dos cifras, pero debe aplicarse por igual a todos los brazos.
 
+### Iteración 4: diagnóstico de la brecha con Sonnet (2026-12-23)
+
+**Ablación de `find`** (`agentdb_rows`: sin estadísticas en columnas no pedidas,
+sin % de nulos, 3 filas de ejemplo): 63 %, igual que v3 (95 y 95 resueltas;
+4 exclusivas cada una). Hipótesis descartada. En 8 tareas el servidor MCP no
+conectó a tiempo y se repitieron. El arranque se aceleró validando los joins
+deducidos con una sola conexión.
+
+**Aislar la causa.** Las 8 tareas que DBHub resolvía y AgentDB nunca, con 2
+repeticiones por variante y traza de llamadas (`trace` en `results.jsonl`):
+
+| Variante | Aciertos / 16 |
+|---|---|
+| DBHub | 14 |
+| AgentDB v3 (resultados compactos) | 2 |
+| AgentDB solo `query`, sin `find` | 3 |
+| AgentDB con resultados en tabla Markdown | 5 |
+| AgentDB con resultados en JSON completo | 8 |
+
+`find` no era la causa. El formato de los resultados sí lo era. Con el formato compacto (`r1: 2 rows x 1 cols`)
+Sonnet tiende a reelaborar la respuesta: suma las filas, cambia `id` por `name`
+o añade filtros. Con JSON completo, como DBHub, devuelve el resultado tal cual
+más a menudo.
+
+Efecto secundario observado: en una prueba en la que el servidor MCP no arrancó,
+Sonnet respondió sin herramientas y acertó 9 de 16. BIRD es público y es
+probable que el modelo lo conozca; afecta a todos los brazos por igual, pero
+limita lo que BIRD puede decir sobre la exploración del esquema.
+
+**Criterio tolerante** (`python -m bench.rescore`): vuelve a ejecutar las
+consultas y acepta columnas de más. Cambia poco: Sonnet DBHub 68,9 → 70,9 %,
+AgentDB v3 62,9 → 64,9 %. Con Haiku, AgentDB v3 (63,9 %) queda por delante de
+DBHub (62,9 % de media en 2 ejecuciones).
+
+**Cambio adoptado:** `query` devuelve las filas completas en JSON si caben en
+4.000 caracteres; si no, el resumen compacto con `rN` de antes. Se puede volver
+al formato anterior con `AGENTDB_RESULT_FORMAT=compact`.
+
+Resultado con Sonnet 5.5 en las 151 tareas no vistas:
+
+| Brazo | Acierto | Tokens/tarea | Tokens/tarea resuelta | Pasos | Coste |
+|---|---|---|---|---|---|
+| DBHub (1 rep.) | 68,9 % | 17.372 | 25.223 | 4,2 | 4,24 $ |
+| AgentDB v3, compacto (1 rep.) | 62,9 % | 7.278 | 11.568 | 3,1 | 1,77 $ |
+| **AgentDB v4, JSON (2 rep.)** | **65,6 %** (99 + 99) | **7.489** | **11.422** | 3,1 | 1,59–1,77 $ |
+| Ratio v4 / DBHub | −3,3 puntos | 0,43 (2,3x) | 0,45 (2,2x) | 0,74 | 0,40 |
+
+Las dos repeticiones de v4 resuelven 99 tareas cada una. En la segunda, DBHub
+resuelve 5 que AgentDB no y AgentDB ninguna que DBHub no. Con criterio tolerante,
+67,5 % frente a 70,9 %. Pasar a JSON cuesta un 3 % más de tokens por tarea y
+recupera la mitad de la brecha.
+
+Siguiente:
+
+1. Las 5 tareas restantes: mirar sus trazas para ver si queda una causa en las
+   herramientas o si son interpretación.
+2. Comprobar que el formato JSON no empeora a Haiku.
+3. Conjunto C (resultados grandes), donde el formato compacto con `rN` debería
+   dar la mayor ventaja y aún no se ha medido.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el

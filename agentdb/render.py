@@ -23,7 +23,17 @@ def _short(value: str, limit: int = 30) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
-def _column_line(col: Column, rows: int) -> str:
+def _plain_line(col: Column) -> str:
+    parts = [f"  {quote_ident(col.name)} {col.type}"]
+    if col.pk:
+        parts.append("pk")
+    if col.fk:
+        rt, rc = col.fk.split(".", 1)
+        parts.append(f"-> {quote_ident(rt)}.{quote_ident(rc)}")
+    return " ".join(parts)
+
+
+def _column_line(col: Column, rows: int, show_nulls: bool = True) -> str:
     parts = [f"  {quote_ident(col.name)} {col.type}"]
     if col.pk:
         parts.append("pk")
@@ -39,7 +49,7 @@ def _column_line(col: Column, rows: int) -> str:
         parts.append(f"range {_short(col.bounds[0], 20)}..{_short(col.bounds[1], 20)}")
     elif col.common and col.type in TEXT_TYPES and not col.pk and not col.fk:
         parts.append("e.g. " + ", ".join(f"'{_short(v, 24)}'" for v, _ in col.common[:2]))
-    if col.null_frac and col.null_frac >= 0.3:
+    if show_nulls and col.null_frac and col.null_frac >= 0.3:
         parts.append(f"nulls {col.null_frac:.0%}")
     return " ".join(parts)
 
@@ -59,16 +69,23 @@ def _compact_line(col: Column) -> str:
 
 
 def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: bool, compact: bool = False,
-                 list_others: bool = True, terse: bool = False) -> str:
+                 list_others: bool = True, terse: bool = False, plain: bool = False) -> str:
+    """plain: estadísticas solo en las columnas que pide la intención, sin % de nulos."""
     t = catalog.tables[name]
+
+    def detailed(c: Column) -> str:
+        if plain:
+            return _column_line(c, t.rows, show_nulls=False) if c.name in matched else _plain_line(c)
+        return _column_line(c, t.rows)
+
     lines = [f"table {quote_ident(name)} (~{t.rows} rows)"]
     lines += [f"  note: {n}" for n in t.notes]
     rest = []
     for c in t.columns:
         if compact:
-            lines.append(_column_line(c, t.rows) if c.name in matched else _compact_line(c))
+            lines.append(detailed(c) if c.name in matched else (_plain_line(c) if plain else _compact_line(c)))
         elif detail_all or c.pk or c.fk or c.name in matched:
-            lines.append(_compact_line(c) if terse else _column_line(c, t.rows))
+            lines.append(_compact_line(c) if terse else detailed(c))
         else:
             rest.append(quote_ident(c.name))
     if rest and not list_others:
@@ -79,7 +96,12 @@ def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: boo
     return "\n".join(lines)
 
 
-def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | None = None) -> str:
+def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | None = None,
+                style: str = "stats", sampler=None) -> str:
+    """style "stats": valores y nulos en todas las columnas detalladas.
+    style "rows": estadísticas solo en las columnas pedidas, más filas de ejemplo
+    de la tabla principal (sampler(tabla, columnas) -> filas)."""
+    plain = style == "rows"
     ranked = catalog.search(intent)
     value_hits = {lit: hits for lit, hits in (value_hits or {}).items() if hits}
     if not ranked and not value_hits:
@@ -112,7 +134,17 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
                               for t, c, k in hits)
             parts.append(f"'{lit}' in {where}")
         values_line = "\n\nvalues found: " + "; ".join(parts)
-    limit = chars_for(budget) - len(values_line)
+    sample_text = ""
+    if plain and sampler and chosen:
+        main = chosen[0]
+        wanted = catalog.column_matches(main, intent) | value_cols.get(main, set())
+        tcols = catalog.tables[main].columns
+        cols = [c.name for c in tcols if c.pk or c.name in wanted][:8] or [c.name for c in tcols][:6]
+        rows = sampler(main, cols)
+        if rows:
+            body = "\n".join("|".join(fmt_value(v)[:24] for v in r) for r in rows)
+            sample_text = f"\n\nsample rows of {quote_ident(main)}:\n" + "|".join(cols) + "\n" + body
+    limit = chars_for(budget) - len(values_line) - len(sample_text)
     named = set(catalog.named_tables(intent))
     # Formas de cada tabla, de la más completa a la mínima. Primero se garantiza
     # la mínima para todas (en orden de relevancia) y luego se amplía mientras quepa.
@@ -121,12 +153,12 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
         matched = catalog.column_matches(name, intent) | value_cols.get(name, set())
         options = []
         if name in named or len(catalog.tables[name].columns) <= 12:
-            options.append(render_table(catalog, name, matched, detail_all=True))
+            options.append(render_table(catalog, name, matched, detail_all=True, plain=plain))
             if name in named:
-                options.append(render_table(catalog, name, matched, detail_all=True, compact=True))
-        options.append(render_table(catalog, name, matched, detail_all=False))
-        options.append(render_table(catalog, name, matched, detail_all=False, list_others=False))
-        options.append(render_table(catalog, name, matched, detail_all=False, list_others=False, terse=True))
+                options.append(render_table(catalog, name, matched, detail_all=True, compact=True, plain=plain))
+        options.append(render_table(catalog, name, matched, detail_all=False, plain=plain))
+        options.append(render_table(catalog, name, matched, detail_all=False, list_others=False, plain=plain))
+        options.append(render_table(catalog, name, matched, detail_all=False, list_others=False, terse=True, plain=plain))
         forms[name] = options
     kept, used, omitted = [], 0, []
     for name in chosen:
@@ -145,6 +177,7 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
     shown = [n for n in chosen if n not in omitted]
     joins = catalog.join_lines(shown)
     out = "\n\n".join(blocks)
+    out += sample_text
     out += values_line
     if joins:
         out += "\n\njoins: " + "; ".join(joins)

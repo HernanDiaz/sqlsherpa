@@ -106,7 +106,7 @@ async def run_task(cli: str, mcp_config: Path, task: dict, model: str, effort: s
     out = {
         "status": "no_submit", "sql": None, "steps": 0, "tool_calls": 0, "tool_errors": 0,
         "truncated_results": 0, "input_tokens": 0, "output_tokens": 0, "tool_result_chars": 0,
-        "cost_usd": None,
+        "cost_usd": None, "trace": [],
     }
     cmd = [
         cli, "-p", build_prompt(task),
@@ -143,12 +143,20 @@ async def run_task(cli: str, mcp_config: Path, task: dict, model: str, effort: s
             servers = {m.get("name"): m.get("status") for m in event.get("mcp_servers") or []}
             out["mcp_status"] = servers.get(SERVER_NAME, "missing")
         elif kind == "assistant":
-            out["tool_calls"] += sum(1 for b in content if isinstance(b, dict) and b.get("type") == "tool_use")
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    out["tool_calls"] += 1
+                    # Traza compacta para analizar fallos: herramienta, argumentos y comienzo del resultado.
+                    out["trace"].append({"tool": b.get("name", "").split("__")[-1],
+                                         "args": json.dumps(b.get("input"), ensure_ascii=False)[:600]})
         elif kind == "user":
             for b in content:
                 if isinstance(b, dict) and b.get("type") == "tool_result":
                     out["tool_errors"] += int(bool(b.get("is_error")))
-                    out["tool_result_chars"] += len(_tool_result_text(b))
+                    text = _tool_result_text(b)
+                    out["tool_result_chars"] += len(text)
+                    if out["trace"] and "result" not in out["trace"][-1]:
+                        out["trace"][-1]["result"] = text[:600]
         elif kind == "result":
             final = event
 

@@ -23,3 +23,19 @@ def compare(pred_rows: list[tuple], gold_rows: list[tuple]) -> dict:
     strict = {tuple(map(_hashable, r)) for r in pred_rows} == {tuple(map(_hashable, r)) for r in gold_rows}
     relaxed = {tuple(map(_relaxed, r)) for r in pred_rows} == {tuple(map(_relaxed, r)) for r in gold_rows}
     return {"strict": strict, "relaxed": relaxed}
+
+
+def lenient(pred_rows: list[tuple], gold_rows: list[tuple]) -> bool:
+    """Como relaxed, pero acepta columnas de más: basta con que alguna selección
+    ordenada de columnas del resultado coincida con la referencia."""
+    from itertools import permutations
+    gold = {tuple(map(_relaxed, r)) for r in gold_rows}
+    if not pred_rows:
+        return not gold
+    width, k = len(pred_rows[0]), len(next(iter(gold))) if gold else 0
+    if k == 0 or k > width or width > 8:
+        return {tuple(map(_relaxed, r)) for r in pred_rows} == gold
+    for cols in permutations(range(width), k):
+        if {tuple(_relaxed(r[i]) for i in cols) for r in pred_rows} == gold:
+            return True
+    return False

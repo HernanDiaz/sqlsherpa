@@ -23,3 +23,27 @@ description = "AgentDB sin la herramienta note (las notas no persisten entre tar
 command = "python"
 args = ["-m", "agentdb.server"]
 env = { AGENTDB_DSN = "${DSN}", AGENTDB_TOOLS = "find,query" }
+
+[agentdb_rows]
+description = "AgentDB con find sin estadísticas en columnas no pedidas, sin % de nulos y con 3 filas de ejemplo"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}", AGENTDB_FIND_STYLE = "rows" }
+
+[agentdb_query]
+description = "Diagnóstico: solo la herramienta query de AgentDB (sin find); el esquema se explora con SQL"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}", AGENTDB_TOOLS = "query" }
+
+[agentdb_json]
+description = "Diagnóstico: AgentDB con los resultados de query en JSON completo, como DBHub"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}", AGENTDB_RESULT_FORMAT = "json" }
+
+[agentdb_table]
+description = "AgentDB con resultados pequeños (hasta 50 filas) en tabla Markdown completa, sin cabecera rN"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}", AGENTDB_RESULT_FORMAT = "table" }
