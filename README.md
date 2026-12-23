@@ -100,6 +100,18 @@ Los brazos se definen en `bench/arms.toml`. Para comparar dos ejecuciones:
 `prepare_tasks` descarta las referencias que fallan o devuelven vacío y genera
 `bench/tasks/bird_sample150.jsonl` (muestra estratificada, semilla fija).
 
+## Base sintética (esquema desconocido)
+
+```powershell
+.\.venv\Scripts\python.exe -m bench.synth.generate
+.\.venv\Scripts\python.exe -m bench.synth.tasks
+```
+
+Crea la base `synth`: logística ficticia con 32 tablas, nombres abreviados y
+joins sin declarar. Las tareas quedan en `bench/tasks/synth.jsonl` (51, de
+ajuste) y `bench/tasks/synth_b.jsonl` (30, solo para confirmar). Se ejecutan con
+`--db synth`.
+
 ## Estructura
 
 | Fichero | Función |
