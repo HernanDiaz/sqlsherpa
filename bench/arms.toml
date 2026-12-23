@@ -13,13 +13,13 @@ command = "npx"
 args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--dsn", "${DSN}"]
 
 [agentdb]
-description = "AgentDB MVP: find, query (con presupuesto y resultados guardados) y note"
+description = "AgentDB con su configuración por defecto (find y query; antes de 2026-12-23 también note)"
 command = "python"
 args = ["-m", "agentdb.server"]
 env = { AGENTDB_DSN = "${DSN}" }
 
 [agentdb_lean]
-description = "AgentDB sin la herramienta note (las notas no persisten entre tareas en el benchmark)"
+description = "AgentDB solo con find y query (igual que el valor por defecto desde 2026-12-23)"
 command = "python"
 args = ["-m", "agentdb.server"]
 env = { AGENTDB_DSN = "${DSN}", AGENTDB_TOOLS = "find,query" }
@@ -47,3 +47,9 @@ description = "AgentDB con resultados pequeños (hasta 50 filas) en tabla Markdo
 command = "python"
 args = ["-m", "agentdb.server"]
 env = { AGENTDB_DSN = "${DSN}", AGENTDB_RESULT_FORMAT = "table" }
+
+[agentdb_mem]
+description = "AgentDB con notas persistentes entre tareas (fichero --notes); la descripción de note invita a guardar lo aprendido"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}", AGENTDB_NOTES = "${NOTES}", AGENTDB_TOOLS = "find,query,note" }

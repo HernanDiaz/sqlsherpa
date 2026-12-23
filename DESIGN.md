@@ -630,6 +630,50 @@ ahorro no dependía de que el modelo conociera el esquema.
 La medición de v5 en `synth_b` se hizo con una copia del repositorio en el commit
 anterior (`git worktree`), para no mezclar versiones.
 
+### Memoria entre sesiones con `note` (2026-12-23)
+
+Hasta ahora ningún agente había llamado a `note`. Para darle ocasión, se probó
+la memoria entre sesiones con el brazo `agentdb_mem`:
+
+- Notas persistentes en un fichero, con la opción `--notes` de `bench.run`.
+- Una tarea detrás de otra, para que el fichero no se pise.
+- Con fichero, la descripción de `note` pide guardar antes de responder lo que
+  costó descubrir (el significado de un código, una tabla desfasada, un join
+  poco obvio).
+
+El protocolo: 51 tareas de `synth` para acumular notas y después 30 de
+`synth_b` (2 repeticiones) usándolas.
+
+| Intento | Llamadas a `note` | Acierto | Tokens/tarea |
+|---|---|---|---|
+| Solo la descripción de `note` (calentamiento, 51) | 0 | 96,1 % | — |
+| Además, un recordatorio al final de cada `find` (calentamiento, 51) | 0 | 100 % | 7.741 |
+| Ídem, en `synth_b` (60) | 0 | 100 % | 7.515 |
+
+Sonnet no guardó ninguna nota en 162 tareas, ni con la descripción ni con el
+recordatorio dentro de la salida de la herramienta. Con un sistema que pide una
+sola consulta como respuesta, el modelo no usa una memoria voluntaria. Escribir
+notas es trabajo para después y no le ayuda en la tarea actual.
+
+Consecuencias:
+
+- La memoria escrita por el agente no aporta nada en este uso. Si se quiere
+  memoria, tendrá que ser automática (que el servidor aprenda de las consultas
+  que funcionan) o pedida por la aplicación que integra al agente en su propio
+  prompt.
+- Las notas escritas por personas (un fichero `AGENTDB_NOTES` preparado por
+  quien administra la base) siguen apareciendo en `find`, y eso no necesita la
+  herramienta.
+- Exponer `note` cuesta unos 120 tokens en cada petición.
+
+**Sin `note`** (`agentdb_lean`, `synth_b`, 2 repeticiones): 100 % de acierto,
+6.906 tokens por tarea frente a 7.297 con `note` (−5 %). La entrada baja 392
+tokens por tarea, unos 120 por petición. **Decisión:** por defecto solo se
+exponen `find` y `query` (`AGENTDB_TOOLS=find,query,note` para tener las tres).
+Frente a DBHub en `synth_b`, 6.906 frente a 15.744: 0,44.
+
+El recordatorio en `find` se retiró, porque no tuvo efecto.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el

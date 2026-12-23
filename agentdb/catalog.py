@@ -281,8 +281,10 @@ class Catalog:
         table = self.tables.get(table_name)
         if not table:
             return None
-        table.notes.append(f"{about}: {text}" if "." in about else text)
-        self._build_index()
+        line = f"{about}: {text}" if "." in about else text
+        if line not in table.notes:
+            table.notes.append(line)
+            self._build_index()
         return table.name
 
     # ---------- búsqueda ----------

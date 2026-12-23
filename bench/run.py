@@ -29,12 +29,16 @@ def load_tasks(path: Path, limit: int | None) -> list[dict]:
     return tasks[:limit] if limit else tasks
 
 
-def load_arm(name: str, ro_dsn: str) -> dict:
+def arms_raw(name: str) -> dict:
+    return tomllib.loads((ROOT / "bench" / "arms.toml").read_text(encoding="utf-8")).get(name, {})
+
+
+def load_arm(name: str, ro_dsn: str, notes: str = "") -> dict:
     arms = tomllib.loads((ROOT / "bench" / "arms.toml").read_text(encoding="utf-8"))
     if name not in arms:
         raise SystemExit(f"Brazo desconocido '{name}'. Disponibles: {', '.join(arms)}")
     arm = arms[name]
-    sub = lambda s: s.replace("${DSN}", ro_dsn)
+    sub = lambda s: s.replace("${DSN}", ro_dsn).replace("${NOTES}", notes)
     return {
         "command": arm["command"],
         "args": [sub(a) for a in arm.get("args", [])],
@@ -95,7 +99,10 @@ def summarize(rows: list[dict]) -> dict:
 
 async def run(args, client=None) -> dict:
     ro_dsn = dsn(args.db)
-    arm = load_arm(args.arm, ro_dsn)
+    notes = str(Path(args.notes).resolve()) if getattr(args, "notes", None) else ""
+    if "${NOTES}" in json.dumps(arms_raw(args.arm)) and not notes:
+        raise SystemExit("Este brazo necesita --notes con la ruta del fichero de notas.")
+    arm = load_arm(args.arm, ro_dsn, notes)
     tasks = gold_results(load_tasks(Path(args.tasks), args.limit), ro_dsn)
     if args.runner == "api":
         client = client or anthropic.AsyncAnthropic(max_retries=5)
@@ -147,6 +154,7 @@ async def run(args, client=None) -> dict:
 
     summary = {
         "arm": args.arm, "runner": args.runner, "db": args.db, "tasks_file": str(args.tasks), "model": args.model,
+        "notes_file": notes or None,
         "effort": args.effort, "max_steps": args.max_steps, "reps": args.reps,
         "tool_definition_tokens": tool_tokens[0] if tool_tokens else None,
         **summarize(rows),
@@ -172,6 +180,7 @@ def main() -> None:
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--concurrency", type=int, default=2)
     p.add_argument("--max-steps", type=int, default=15)
+    p.add_argument("--notes", default=None, help="fichero de notas persistentes para los brazos que usan ${NOTES}")
     summary = asyncio.run(run(p.parse_args()))
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 

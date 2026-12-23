@@ -3,7 +3,7 @@
     AGENTDB_DSN=postgresql://... python -m agentdb.server
 
 Las notas viven en memoria del proceso salvo que se defina AGENTDB_NOTES con
-la ruta de un fichero JSON donde persistirlas. AGENTDB_TOOLS (p. ej. "find,query")
+la ruta de un fichero JSON donde persistirlas. AGENTDB_TOOLS (p. ej. "find,query,note")
 limita las herramientas expuestas.
 """
 import difflib
@@ -157,14 +157,25 @@ def note(about: str, text: str) -> str:
     if NOTES_FILE:
         path = Path(NOTES_FILE)
         items = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-        items.append({"about": about, "text": text})
+        if {"about": about, "text": text} not in items:
+            items.append({"about": about, "text": text})
         path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
     return "Noted."
 
 
-# AGENTDB_TOOLS limita las herramientas expuestas (cada una cuesta contexto en
-# cada petición del agente). Por defecto, todas.
-ENABLED = [t.strip() for t in os.environ.get("AGENTDB_TOOLS", "find,query,note").split(",") if t.strip()]
+if NOTES_FILE:
+    # Con notas persistentes, las sesiones siguientes las ven en find: merece la pena
+    # guardar lo que costó descubrir. Sin fichero se pierden al terminar el proceso.
+    note.__doc__ = (
+        "Save a fact for future sessions (shown in find for that table). Before answering, save anything "
+        "you had to discover that find did not show: a code's meaning, a stale or duplicate table, a "
+        "non-obvious join or filter. One short fact per call, about='table' or 'table.column'.")
+
+# AGENTDB_TOOLS elige las herramientas expuestas (cada una cuesta contexto en cada
+# petición del agente). Por defecto find y query: en 162 tareas Sonnet nunca llamó a
+# note, que costaba unos 120 tokens por petición. Las notas del fichero AGENTDB_NOTES
+# se muestran en find aunque la herramienta no esté expuesta.
+ENABLED = [t.strip() for t in os.environ.get("AGENTDB_TOOLS", "find,query").split(",") if t.strip()]
 for _fn in (find, query, note):
     if _fn.__name__ in ENABLED:
         mcp.add_tool(_fn, structured_output=False)
