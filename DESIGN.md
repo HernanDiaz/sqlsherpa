@@ -514,6 +514,28 @@ La ventaja relativa frente a DBHub es la misma que en las tareas normales
 necesita leer todas las filas: entrega la consulta y no su resultado. Las
 herramientas de AgentDB sí mantienen acotado el peor caso.
 
+**Dónde quedan los tokens** (Sonnet, 151 tareas no vistas). Una tarea resuelta
+en 2 pasos cuesta unos 3.700 tokens de entrada con cualquiera de los dos
+brazos. Unos 1.700 por petición son fijos: el contexto de Claude Code más las
+definiciones de las herramientas. Con el mismo número de pasos, AgentDB y DBHub
+gastan casi lo mismo (3 pasos: 6.441 frente a 6.077 de mediana). El ahorro de
+AgentDB viene de necesitar menos pasos (3,0 frente a 4,1; el 80 % de sus tareas
+terminan en 3) y de que el peor caso queda acotado. Reducir aún más la salida de
+`find` apenas cambiaría el total; lo que queda es el coste fijo por petición. De
+ese coste, la herramienta `note` supone unos 120 tokens; se puede quitar con
+`AGENTDB_TOOLS=find,query` si no se usan notas.
+
+**Estado.** En BIRD, AgentDB gasta entre 2,3 y 2,7 veces menos tokens que DBHub:
+- Con Haiku, el acierto es igual.
+- Con Sonnet, AgentDB queda unos 4 puntos por debajo en el conjunto general
+  (por ambigüedades de la referencia) e igual en el conjunto C.
+
+Para seguir mejorando hace falta otro tipo de prueba:
+- Un esquema que el modelo no conozca (BIRD es público).
+- Tareas de varias consultas en las que las notas y los resultados guardados
+  aporten valor.
+- La medición por API con clave propia, para tener la cuenta exacta de tokens.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el
