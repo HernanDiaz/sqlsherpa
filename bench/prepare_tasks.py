@@ -17,6 +17,9 @@ SOURCE = ROOT / "bench" / "tasks" / "bird_minidev_pg.jsonl"
 VALID = ROOT / "bench" / "tasks" / "bird_valid.jsonl"
 SAMPLE = ROOT / "bench" / "tasks" / "bird_sample150.jsonl"
 HOLDOUT = ROOT / "bench" / "tasks" / "bird_holdout150.jsonl"
+# Conjunto C: referencias con resultados grandes (todas las válidas, puede solaparse con las muestras).
+LARGE = ROOT / "bench" / "tasks" / "bird_large.jsonl"
+LARGE_ROWS = 100
 SAMPLE_SIZE = 150
 SLOW_SECONDS = 10
 SEED = 20261222
@@ -79,8 +82,13 @@ def main() -> None:
     print(f"Tareas: {len(tasks)} | válidas: {len(valid)} | descartadas: {dict(rejected)}")
     print(f"Muestra: {len(sample)} -> {dict(Counter(t['difficulty'] for t in sample))}")
     print(f"Bases de datos en la muestra: {dict(Counter(t['db_id'] for t in sample))}")
-    big = sum(t["gold_row_count"] > 100 for t in valid)
-    print(f"Referencias con más de 100 filas de resultado: {big}")
+    write_large(valid)
+
+
+def write_large(valid: list[dict]) -> None:
+    large = [t for t in valid if t["gold_row_count"] >= LARGE_ROWS]
+    LARGE.write_text("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in large), encoding="utf-8")
+    print(f"Conjunto C (>= {LARGE_ROWS} filas de referencia): {len(large)} tareas")
 
 
 if __name__ == "__main__":

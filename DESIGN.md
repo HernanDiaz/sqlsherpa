@@ -439,6 +439,45 @@ Siguiente:
 3. Conjunto C (resultados grandes), donde el formato compacto con `rN` debería
    dar la mayor ventaja y aún no se ha medido.
 
+### Iteración 5: nombres exactos y comprobación con Haiku (2026-12-23)
+
+En 2 de las 5 tareas restantes (36 y 1175) la intención incluía un nombre
+exacto de columna (`NumGE1500`, `HGB`) o de tabla (`laboratory`), y `find`
+devolvía tablas de otra base. Ahora una palabra de la intención que coincide
+con el nombre de una tabla, o con una columna no genérica presente en 1 o 2
+tablas, suma a esas tablas. Cobertura en la muestra de ajuste: 88 → 89 %.
+
+| Ejecución (151 tareas no vistas) | Acierto | Tolerante | Tokens/tarea | Tokens/resuelta |
+|---|---|---|---|---|
+| Sonnet, AgentDB v5 (1 rep.) | 64,2 % (97) | 66,2 % | 7.335 | 11.418 |
+| Sonnet, AgentDB v4 (2 rep.) | 65,6 % (99 + 99) | 67,5 % | 7.489 | 11.422 |
+| Sonnet, DBHub (1 rep.) | 68,9 % (104) | 70,9 % | 17.372 | 25.223 |
+| Haiku, AgentDB v5 (2 rep.) | 59,6 % (180/302) | 62,3 % | 9.295 | 15.596 |
+| Haiku, AgentDB v3 (2 rep.) | 60,3 % (91 + 91) | 63,9 % | 9.698 | 16.093 |
+| Haiku, DBHub (2 rep.) | 61,6 % (96 + 90) | 62,9 % | 25.549 | 41.483 |
+
+Con Sonnet, las 4 ejecuciones de AgentDB dan 95, 99, 99 y 97 tareas. La
+diferencia entre v4 y v5 es ruido: v5 gana 2 tareas y pierde 4, y 2 de esas 4
+sí se resolvieron en otras ejecuciones. Con Haiku, el formato JSON no empeora
+el resultado de forma apreciable (−0,7 puntos, dentro de la variación entre
+repeticiones) y los tokens bajan un 4 %.
+
+Las tareas 36 y 1175 siguen fallando, pero ya no por `find`: las trazas muestran
+que el agente encuentra las tablas y columnas correctas. Fallan por
+interpretación, en casos en que la referencia de BIRD es discutible:
+
+- **36:** el agente filtra `rtype = 'S'` (solo escuelas, no distritos), que es
+  correcto según la pregunta. La referencia no filtra.
+- **1175:** la pista dice "Examination Date", pero la referencia usa la fecha
+  del análisis de laboratorio.
+- **72 y 1169:** `SUM` frente a una fila, y `COUNT(DISTINCT)` frente a contar
+  filas.
+
+DBHub acierta en esos casos tras explorar más (4,2 pasos frente a 3,0). Las 8
+tareas que solo resuelve DBHub son ahora todas de interpretación. Para saber
+cuánto de la brecha restante es ruido de DBHub, se repite DBHub con Sonnet.
+Con Haiku, DBHub varió 6 tareas entre dos ejecuciones.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el
