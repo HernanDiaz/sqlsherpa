@@ -563,6 +563,73 @@ búsqueda es léxica: "products" no se parece a `itm`, "shipments" a `shp_hdr` n
 "employee" a `emp`. En BIRD los nombres de tabla y columna son casi palabras de
 la pregunta, y eso ocultaba esta debilidad.
 
+**Línea base con Sonnet 5.5** (2 repeticiones, 102 ejecuciones por brazo,
+AgentDB sin cambios):
+
+| Brazo | Acierto | Tokens/tarea | Tokens/resuelta | Pasos | Caracteres devueltos/tarea | Coste |
+|---|---|---|---|---|---|---|
+| DBHub | 96,1 % (98) | 15.924 | 16.574 | 5,2 | 8.022 | 1,99 $ |
+| AgentDB v5 | 96,1 % (98) | 8.806 | 9.166 | 4,0 | 1.547 | 0,97 $ |
+
+- **Acierto:** sin ambigüedades en la referencia, los dos brazos aciertan lo
+  mismo. Los fallos son de interpretación: "work as supervisors" entendido como
+  empleados actuales, o "delivered by" como un filtro de estado.
+- **Tokens:** el ahorro de AgentDB es menor que en BIRD (0,55 frente a 0,43),
+  porque `find` no encuentra las tablas a la primera. Hace 1,8 llamadas a
+  `find` por tarea, frente a una en BIRD.
+
+**Cambios en `find` (v6):** se probaron sobre una copia, sin tocar el código
+mientras se medía la línea base.
+
+- **Abreviaturas:** una palabra de la intención coincide con un nombre
+  abreviado si este es su prefijo (`cust` → customer) o si sus letras aparecen
+  en orden con la misma inicial (`shp` → shipment, `pmt` → payment), en
+  abreviaturas de 3 a 5 letras. Puntúa menos que una coincidencia exacta.
+- **Joins deducidos:**
+  - La clave primaria gana a las columnas que solo son únicas: `inv.shp_id` →
+    `shp_hdr`, aunque `cust_feedback.shp_id` también sea única.
+  - Un nombre específico (5 letras o más, apuntando a una clave primaria) puede
+    unir grupos que ya tienen joins declarados.
+  - Prefijo de rol: `orig_site_id` → `site_mst.site_id`.
+  - Las columnas de una clave compuesta también pueden apuntar a otra tabla
+    (tablas puente como `stk_lvl`).
+- **Resultado:** en `synth` los joins deducidos pasan de 23 a 36, todos
+  correctos. En BIRD siguen siendo los mismos 16.
+
+Cobertura de `find` sin modelo:
+
+| Conjunto | v5 | v6 |
+|---|---|---|
+| synth (51) | 37 % | 76 % |
+| BIRD, muestra de ajuste | 89 % | 89 % |
+| BIRD, no vista | 89 % | 93 % |
+
+En BIRD `find` devuelve un 1 % más de caracteres; en `synth`, un 37 % más
+(muestra más tablas, ahora las correctas).
+
+Los cambios se diseñaron mirando los fallos de `synth`. Por eso se escribió un
+segundo conjunto de 30 tareas (`synth_b.jsonl`, ids 9101–9130) que solo sirve
+para confirmar.
+
+**Resultados de v6** (Sonnet 5.5, 2 repeticiones por brazo):
+
+| Conjunto | Brazo | Acierto | Tokens/tarea | Pasos | `find` por tarea | Cobertura sin modelo | Coste |
+|---|---|---|---|---|---|---|---|
+| synth (ajuste) | DBHub | 96,1 % | 15.924 | 5,2 | — | — | 1,99 $ |
+| synth (ajuste) | AgentDB v5 | 96,1 % | 8.806 | 4,0 | 1,8 | 37 % | 0,97 $ |
+| synth (ajuste) | AgentDB v6 | 98,0 % | 7.522 | 3,25 | 1,2 | 76 % | 0,86 $ |
+| synth_b (confirmación) | DBHub | 100 % | 15.744 | 4,75 | — | — | 1,07 $ |
+| synth_b (confirmación) | AgentDB v5 | 96,7 % | 9.110 | 4,0 | 1,8 | 33 % | 0,54 $ |
+| synth_b (confirmación) | **AgentDB v6** | **100 %** | **7.297** | 3,2 | 1,0 | 83 % | 0,50 $ |
+
+En el conjunto de confirmación, v6 gasta un 20 % menos de tokens que v5 y
+necesita casi siempre una sola llamada a `find`. Frente a DBHub gasta 0,46 de los
+tokens con el mismo acierto. Es el mismo ratio que en BIRD (0,43), así que el
+ahorro no dependía de que el modelo conociera el esquema.
+
+La medición de v5 en `synth_b` se hizo con una copia del repositorio en el commit
+anterior (`git worktree`), para no mezclar versiones.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el
