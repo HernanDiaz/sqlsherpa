@@ -311,6 +311,10 @@ class Catalog:
                     s += 0.6 * self._idf.get(w, math.log(1 + len(self._docs)))
             if s > 0:
                 scores[name] = s
+        # Identificadores exactos: una columna poco común (NumGE1500, HGB) o el nombre
+        # de una tabla escritos tal cual en la intención son indicios muy fuertes.
+        for table, bonus in self._exact_hits(intent).items():
+            scores[table] = scores.get(table, 0.0) + bonus
         ranked = sorted(scores.items(), key=lambda kv: -kv[1])
         if not ranked:
             return ranked
@@ -323,6 +327,24 @@ class Catalog:
         component = max(totals, key=totals.get)
         ranked = [(n, s if n in component else s * 0.5) for n, s in ranked]
         return sorted(ranked, key=lambda kv: -kv[1])
+
+    def _exact_hits(self, intent: str) -> dict[str, float]:
+        words = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", intent or "") if len(w) >= 3}
+        if not hasattr(self, "_col_owners"):
+            owners: dict[str, set[str]] = defaultdict(set)
+            for t in self.tables.values():
+                for c in t.columns:
+                    owners[c.name.lower()].add(t.name)
+            self._col_owners = owners
+        out: dict[str, float] = defaultdict(float)
+        for w in words:
+            if w in self.tables:
+                out[w] += 4.0
+            tables = self._col_owners.get(w, set())
+            if 1 <= len(tables) <= 2 and w not in GENERIC_COLUMNS:
+                for t in tables:
+                    out[t] += 4.0
+        return out
 
     def intent_terms(self, intent: str) -> list[str]:
         terms = tokenize(intent) + [t.lower() for t in re.findall(r"'([^']{1,40})'", intent or "")]
