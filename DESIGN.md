@@ -335,6 +335,50 @@ Siguiente:
    agente no necesite una exploración extra.
 3. Modelo más capaz para separar los fallos de interpretación de los de esquema.
 
+### Con Sonnet 5.5 (2026-12-23)
+
+Mismas 151 tareas no vistas, AgentDB v3, una repetición, CLI:
+
+| Brazo | Acierto | Tokens/tarea | Tokens/tarea resuelta | Pasos | Coste |
+|---|---|---|---|---|---|
+| DBHub | 69 % (104) | 17.372 | 25.223 | 4,2 | 4,24 $ |
+| AgentDB | 63 % (95) | 7.278 | 11.568 | 3,1 | 1,77 $ |
+| Ratio | −6 puntos | 0,42 (2,4x) | 0,46 (2,2x) | 0,74 | 0,42 |
+
+Por dificultad (DBHub / AgentDB): simple 39 / 38, moderate 48 / 41,
+challenging 17 / 16.
+
+**Todas las tareas que resuelve AgentDB las resuelve también DBHub (95), y DBHub
+resuelve 9 más.** Un 9 a 0 no es ruido (prueba de signos, p ≈ 0,004). Con Sonnet
+AgentDB incumple el criterio de acierto, aunque el ahorro de tokens se mantiene.
+
+En las 9 tareas AgentDB tenía las tablas correctas. Falla por cómo interpreta
+la pregunta frente a la referencia de BIRD:
+
+- Devuelve otra columna equivalente: `name` en vez de `id`, `player_api_id` en
+  vez de `id`, o `diagnosis` de `examination` en vez de `patient`.
+- "Mejora" la consulta: `SUM(...)` donde la referencia devuelve la fila tal
+  cual, `AND manacost IS NOT NULL`, `COUNT(DISTINCT id)` en vez de contar filas,
+  o `GROUP BY` con orden por importe en vez de `DISTINCT` ordenado por nombre.
+- No trata los empates igual (`ORDER BY ... LIMIT 1` frente a `= (SELECT MAX ...)`).
+
+Hipótesis, sin verificar: con DBHub el agente explora más (4,2 pasos) y ve filas
+reales antes de responder. Con AgentDB responde tras `find` y una consulta, y
+los resúmenes de `find` (porcentaje de nulos, valores frecuentes, joins
+destacados) le empujan a reinterpretar la pregunta. Con Haiku la diferencia era
+de 1,3 puntos; un modelo más capaz parece aprovechar más la exploración que
+AgentDB le ahorra.
+
+Siguiente, para decidir:
+
+1. Ablación en `find`: quitar los porcentajes de nulos y valores frecuentes de
+   las columnas no pedidas, y añadir 3 filas de ejemplo de la tabla principal.
+   Medir con Sonnet en las mismas tareas.
+2. Repetir Sonnet en AgentDB para confirmar la brecha con una segunda repetición.
+3. Revisar el criterio: parte de lo que BIRD cuenta como fallo son respuestas
+   razonables. Una evaluación más tolerante (por ejemplo, aceptar columnas
+   extra) cambiaría las dos cifras, pero debe aplicarse por igual a todos los brazos.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el
