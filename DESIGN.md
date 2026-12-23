@@ -474,9 +474,45 @@ interpretación, en casos en que la referencia de BIRD es discutible:
   filas.
 
 DBHub acierta en esos casos tras explorar más (4,2 pasos frente a 3,0). Las 8
-tareas que solo resuelve DBHub son ahora todas de interpretación. Para saber
-cuánto de la brecha restante es ruido de DBHub, se repite DBHub con Sonnet.
-Con Haiku, DBHub varió 6 tareas entre dos ejecuciones.
+tareas que solo resuelve DBHub son ahora todas de interpretación.
+
+**Segunda ejecución de DBHub con Sonnet:** resuelve otra vez 104 (68,9 %; 70,9 %
+con el criterio tolerante), con 16.863 tokens por tarea. La brecha es estable:
+104 frente a una media de 97,5 en las 4 ejecuciones de AgentDB, unos 4 puntos.
+Solo 4 tareas las resuelve DBHub siempre y AgentDB casi nunca (72, 344, 1169 y
+1175). El resto de la diferencia se reparte entre tareas que a veces resuelve
+cada brazo. Todas son ambigüedades de la referencia: en la 344, "list all the
+cards" se espera como `id` y AgentDB devuelve `name`. No se ajusta la herramienta
+a esas particularidades de BIRD; la medida que falta es el conjunto C.
+
+### Conjunto C: resultados grandes (2026-12-23)
+
+Son las 31 tareas válidas de BIRD cuya referencia devuelve 100 filas o más
+(entre 103 y 29.936), en `bench/tasks/bird_large.jsonl`; las genera
+`prepare_tasks`. Pueden coincidir con tareas de las muestras. Se midió con
+Sonnet 5.5, 2 repeticiones (62 ejecuciones por brazo):
+
+| Brazo | Acierto | Tolerante | Tokens/tarea | Tokens/resuelta | Pasos | Caracteres devueltos/tarea | Coste |
+|---|---|---|---|---|---|---|---|
+| Ingenuo | 75,8 % (47) | 79,0 % | 22.169 | 29.244 | 2,7 | 22.682 | 2,05 $ |
+| DBHub | 77,4 % (48) | 79,0 % | 17.001 | 21.960 | 4,3 | 13.748 | 1,51 $ |
+| **AgentDB** | 75,8 % (47) | 79,0 % | **7.411** | **9.777** | 2,9 | **2.518** | **0,64 $** |
+
+- **Acierto:** es el mismo en los tres brazos. DBHub y AgentDB resuelven 46
+  tareas en común, 2 solo DBHub y 1 solo AgentDB.
+- **Resúmenes compactos:** AgentDB devolvió 35 resultados como resumen compacto
+  con `rN`, porque no cabían en el JSON de 4.000 caracteres, y el acierto no
+  bajó.
+- **Tamaño de lo devuelto:** como máximo 6.126 caracteres de herramientas en una
+  tarea. DBHub supera los 20.000 caracteres en 17 de 62 ejecuciones, y el
+  ingenuo en 28.
+- **Tokens:** AgentDB gasta 0,44 de los de DBHub por tarea y 0,33 de los del
+  ingenuo.
+
+La ventaja relativa frente a DBHub es la misma que en las tareas normales
+(0,43). Los resultados grandes no la amplían, porque el agente pocas veces
+necesita leer todas las filas: entrega la consulta y no su resultado. Las
+herramientas de AgentDB sí mantienen acotado el peor caso.
 
 ## 4. Orden de trabajo
 
