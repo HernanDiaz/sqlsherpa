@@ -674,6 +674,85 @@ Frente a DBHub en `synth_b`, 6.906 frente a 15.744: 0,44.
 
 El recordatorio en `find` se retiró, porque no tuvo efecto.
 
+### v7: tablas de referencia diminutas y Haiku en `synth` (2026-12-23)
+
+`find` muestra enteras las tablas de hasta 30 filas y 4 columnas, y su contenido
+cuenta en la búsqueda: `all rows: 'NEW'=New; ...; 'CNX'=Cancelled`. Así
+"cancelled" encuentra `shp_stat`, y el agente no necesita otra consulta para
+saber qué significa un código.
+
+| Cobertura sin modelo | v6 | v7 |
+|---|---|---|
+| synth | 76 % | 86 % |
+| synth_b | 83 % | 90 % |
+| BIRD (ajuste / no vista) | 89 % / 91 % | 89 % / 91 % |
+
+Las cifras de cobertura de BIRD varían unas 3 tareas entre ejecuciones: la
+búsqueda de valores tiene un límite de tiempo. Para comparar versiones hay que
+medirlas una detrás de otra y mirar las tareas que cambian.
+
+Con modelo (2 repeticiones):
+
+| Conjunto | Modelo | Brazo | Acierto | Tokens/tarea | Pasos |
+|---|---|---|---|---|---|
+| synth | Sonnet | AgentDB v7 | 95,1 % | 6.838 | 3,2 |
+| synth_b | Sonnet | AgentDB v7 | 100 % | 6.681 | 3,1 |
+| synth_b | Haiku | DBHub | 100 % | 22.758 | 5,9 |
+| synth_b | Haiku | **AgentDB v7** | **100 %** | **7.264** | 3,1 |
+
+- **Haiku:** con el esquema desconocido acierta todo con los dos brazos, y
+  AgentDB gasta 0,32 de los tokens de DBHub (3,1 veces menos). DBHub con Haiku
+  explora mucho más: 3,3 búsquedas de objetos por tarea.
+- **Fallo nuevo de v7 en `synth` (tarea 9035):** "returned units" coincidió con
+  el valor `'Returned'` de `shp_stat`, y la tabla `returns_rma` quedó fuera,
+  porque "returned" no se relacionaba con "returns".
+- **Corrección en v8:** una palabra con la misma raíz que una palabra del nombre
+  de una tabla cuenta como coincidencia con ese nombre. Solo en nombres de
+  tabla: aplicada también a columnas metía ruido ("playing" → las columnas
+  `home_player_*` de `match`).
+
+### v8: sin resultados guardados por defecto (2026-12-23)
+
+En las 1.609 llamadas a `query` con traza, el servidor devolvió 153 resúmenes
+con `rN` y el agente no volvió a consultar ninguno. Los resultados guardados
+quedan desactivados por defecto (`AGENTDB_SAVED_RESULTS=1` los activa; brazo
+`agentdb_saved`). Los resultados grandes siguen llegando como filas de muestra
+dentro del presupuesto más un resumen por columna. La descripción de `query`
+queda más corta y ya no menciona SQLite.
+
+Resultados de v8 con Sonnet 5.5:
+
+| Conjunto | Acierto | Tokens/tarea | Pasos | Antes (versión, acierto, tokens) |
+|---|---|---|---|---|
+| synth (2 rep.) | 96,1 % | 6.873 | 3,1 | v6: 98,0 %, 7.522 |
+| synth_b (2 rep.) | 100 % | 6.541 | 3,0 | v6 con note: 100 %, 7.297 |
+| BIRD no vista (1 rep.) | 61,6 % (93) | 7.187 | 3,2 | v4/v5: 95–99 resueltas, 7.335–7.489 |
+| BIRD conjunto C (2 rep.) | 69,4 % (43) | 7.608 | 3,1 | v3: 75,8 % (47), 7.411 |
+
+- **`synth_b`, el conjunto de confirmación:** v8 es la mejor versión. Acierta
+  todo y gasta 0,42 de los tokens de DBHub (15.744).
+- **BIRD:** el acierto queda en el extremo bajo de lo observado. Se revisaron
+  una a una las tareas que cambian:
+  - Muestra no vista: v8 pierde 6 tareas que antes salían al menos 3 de 4
+    veces y gana 2.
+  - Conjunto C: pierde 4 y gana 1.
+  - Todas son de interpretación (`name` en vez de `id`, `COUNT(DISTINCT)`,
+    "> 2" en vez de "≥ 2", `t.*`), con las tablas correctas a la vista.
+  - En la 529, la respuesta nueva es más correcta que la de referencia.
+  - No se ve una causa en las herramientas. Con una ejecución, ±3 tareas son
+    ruido habitual en BIRD.
+- **Resultados grandes sin `rN`:** el peor caso de caracteres devueltos sube un
+  poco en el conjunto C (7.672 frente a 6.126 por tarea), dentro del presupuesto.
+
+Estado de AgentDB tras v8, con Sonnet:
+
+| Prueba | Acierto | Tokens frente a DBHub |
+|---|---|---|
+| synth_b (esquema desconocido) | Igual (100 %) | 0,42 |
+| BIRD no vista | 3–7 puntos por debajo, por ambigüedades de la referencia | ≈0,43 |
+
+Con Haiku, en `synth_b`, el acierto es igual y gasta 0,32 de los tokens de DBHub.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el
