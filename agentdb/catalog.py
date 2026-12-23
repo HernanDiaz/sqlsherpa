@@ -388,11 +388,17 @@ class Catalog:
         return sorted(ranked, key=lambda kv: -kv[1])
 
     def _abbrev_tokens(self, table: str, term: str) -> tuple[bool, bool]:
-        """(en el nombre de la tabla, en alguna columna) si una abreviatura de term aparece ahí."""
+        """(en el nombre de la tabla, en alguna columna) si una abreviatura de term, o una
+        palabra con la misma raíz (returned / returns), aparece ahí."""
         if len(term) < 4 or term in self._docs.get(table, {}):
             return False, False
         tname, cols = self._ident.get(table, (set(), set()))
-        return any(is_abbrev(w, term) for w in tname), any(is_abbrev(w, term) for w in cols)
+        root = stem(term) if len(term) >= 5 else None
+
+        # La raíz común solo cuenta en el nombre de la tabla: en columnas metía ruido
+        # ("playing" -> player_1 ... player_11 de match).
+        same_root = any(root is not None and len(w) >= 4 and stem(w) == root for w in tname)
+        return same_root or any(is_abbrev(w, term) for w in tname), any(is_abbrev(w, term) for w in cols)
 
     def _abbrev_score(self, table: str, terms: list[str]) -> float:
         """Nombres abreviados de estilo heredado (shp_hdr, itm, cust_no): la palabra

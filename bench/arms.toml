@@ -53,3 +53,9 @@ description = "AgentDB con notas persistentes entre tareas (fichero --notes); la
 command = "python"
 args = ["-m", "agentdb.server"]
 env = { AGENTDB_DSN = "${DSN}", AGENTDB_NOTES = "${NOTES}", AGENTDB_TOOLS = "find,query,note" }
+
+[agentdb_saved]
+description = "AgentDB con resultados guardados rN (el comportamiento por defecto hasta 2026-12-23)"
+command = "python"
+args = ["-m", "agentdb.server"]
+env = { AGENTDB_DSN = "${DSN}", AGENTDB_SAVED_RESULTS = "1" }

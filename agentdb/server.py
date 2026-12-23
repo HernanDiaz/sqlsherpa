@@ -33,6 +33,9 @@ FIND_STYLE = os.environ.get("AGENTDB_FIND_STYLE", "stats")
 # Con Sonnet, el formato compacto hacía que el agente reinterpretara la respuesta (-3 puntos).
 RESULT_FORMAT = os.environ.get("AGENTDB_RESULT_FORMAT", "json")
 JSON_MAX_CHARS = 4000
+# Resultados guardados (rN, consultables en SQLite). Desactivados por defecto: en 1.609
+# consultas medidas, el agente recibió 153 resúmenes con rN y nunca volvió a consultarlos.
+SAVED_RESULTS = os.environ.get("AGENTDB_SAVED_RESULTS", "0") == "1"
 
 mcp = MCPServer("agentdb")
 catalog = Catalog.load(DSN)
@@ -115,7 +118,7 @@ def _sample_rows(table: str, columns: list[str]) -> list[tuple]:
 def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
     """Run read-only PostgreSQL. Big results are summarized and kept as rN (query with SELECT ... FROM rN, SQLite). dry_run validates only."""
     budget = max(100, budget)
-    if store.refers_to_saved(sql):
+    if SAVED_RESULTS and store.refers_to_saved(sql):
         try:
             names, rows = store.query(sql)
         except Exception as e:
@@ -146,7 +149,12 @@ def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
                           ensure_ascii=False, default=str, indent=2)
         if len(text) <= JSON_MAX_CHARS:
             return text
-    return render_result(store.save(names, rows), names, rows, budget, capped)
+    return render_result(store.save(names, rows) if SAVED_RESULTS else None, names, rows, budget, capped)
+
+
+if not SAVED_RESULTS:
+    query.__doc__ = ("Run read-only PostgreSQL. Small results come back in full as JSON; big ones as "
+                     "sample rows plus a per-column summary. dry_run validates only.")
 
 
 def note(about: str, text: str) -> str:

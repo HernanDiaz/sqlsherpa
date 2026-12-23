@@ -238,10 +238,12 @@ def _summary(names: list[str], rows: list[tuple]) -> str:
     return "summary: " + " | ".join(parts)
 
 
-def render_result(ref: str, names: list[str], rows: list[tuple], budget: int, capped: bool) -> str:
+def render_result(ref: str | None, names: list[str], rows: list[tuple], budget: int, capped: bool) -> str:
+    """Tabla compacta dentro del presupuesto y, si no caben todas las filas, un resumen
+    por columna. Con ref (resultados guardados activados), cómo volver a consultarlo."""
     limit = chars_for(budget)
     total = len(rows)
-    head = f"{ref}: {total}{'+' if capped else ''} rows x {len(names)} cols"
+    head = f"{ref + ': ' if ref else ''}{total}{'+' if capped else ''} rows x {len(names)} cols"
     lines = ["|".join(names)]
     used = len(head) + len(lines[0])
     shown = 0
@@ -255,5 +257,6 @@ def render_result(ref: str, names: list[str], rows: list[tuple], budget: int, ca
     out = head + (f" (showing {shown})" if shown < total else "") + "\n" + "\n".join(lines)
     if shown < total:
         out += "\n" + _summary(names, rows)
-        out += f"\nFull result kept as {ref}: query it with SELECT ... FROM {ref} (SQLite syntax)."
+        if ref:
+            out += f"\nFull result kept as {ref}: query it with SELECT ... FROM {ref} (SQLite syntax)."
     return out
