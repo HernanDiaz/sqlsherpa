@@ -68,6 +68,16 @@ def _compact_line(col: Column) -> str:
     return " ".join(parts)
 
 
+def _content_line(rows: list[tuple[str, ...]], limit: int = 400) -> str:
+    """Todas las filas de una tabla diminuta: 'CNX'=Cancelled; 'DLV'=Delivered."""
+    def one(r: tuple[str, ...]) -> str:
+        return f"'{r[0]}'=" + ",".join(r[1:]) if len(r) > 1 else f"'{r[0]}'"
+    text = "; ".join(one(r) for r in rows)
+    if len(text) > limit:
+        text = text[:limit].rsplit("; ", 1)[0] + "; ..."
+    return f"  all rows: {text}"
+
+
 def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: bool, compact: bool = False,
                  list_others: bool = True, terse: bool = False, plain: bool = False) -> str:
     """plain: estadísticas solo en las columnas que pide la intención, sin % de nulos."""
@@ -80,6 +90,8 @@ def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: boo
 
     lines = [f"table {quote_ident(name)} (~{t.rows} rows)"]
     lines += [f"  note: {n}" for n in t.notes]
+    if t.content:
+        lines.append(_content_line(t.content))
     rest = []
     for c in t.columns:
         if compact:

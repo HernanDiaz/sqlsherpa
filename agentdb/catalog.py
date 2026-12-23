@@ -83,6 +83,7 @@ class Table:
     rows: int
     columns: list[Column]
     notes: list[str] = field(default_factory=list)
+    content: list[tuple[str, ...]] = field(default_factory=list)   # todas las filas, solo tablas diminutas
 
     def column(self, name: str) -> Column | None:
         return next((c for c in self.columns if c.name == name), None)
@@ -109,6 +110,29 @@ def _values_included(conn, a: str, ac: str, b: str, bc: str) -> bool:
     except psycopg.Error:
         return False
     return total > 0 and inside >= 0.95 * total
+
+
+SMALL_ROWS, SMALL_COLS = 30, 4
+
+
+def _load_small_tables(dsn: str, tables: dict) -> None:
+    """Contenido completo de las tablas de referencia diminutas (códigos y su
+    significado): cuesta pocos caracteres y evita una consulta para leerlas."""
+    small = [t for t in tables.values() if t.rows <= SMALL_ROWS and len(t.columns) <= SMALL_COLS]
+    if not small:
+        return
+    try:
+        with psycopg.connect(dsn, autocommit=True, options="-c statement_timeout=2000") as conn:
+            for t in small:
+                try:
+                    stmt = q.SQL("SELECT * FROM {} LIMIT {}").format(q.Identifier(t.name), q.Literal(SMALL_ROWS + 1))
+                    rows = conn.execute(stmt).fetchall()
+                except psycopg.Error:
+                    continue
+                if 0 < len(rows) <= SMALL_ROWS:
+                    t.content = [tuple("" if v is None else str(v) for v in r) for r in rows]
+    except psycopg.Error:
+        pass
 
 
 def _parse_pg_array(text: str | None) -> list[str]:
@@ -272,6 +296,7 @@ class Catalog:
             bounds = _parse_pg_array(hist)
             if bounds:
                 col.bounds = (bounds[0], bounds[-1])
+        _load_small_tables(dsn, tables)
         return cls(tables, dsn)
 
     # ---------- notas ----------
@@ -314,6 +339,9 @@ class Catalog:
             for note in t.notes:
                 for w in tokenize(note):
                     tf[w] += 2
+            for row in t.content:
+                for w in {w for v in row for w in tokenize(v)}:
+                    tf[w] += 1
             self._docs[t.name] = tf
         df: Counter = Counter()
         for tf in self._docs.values():
