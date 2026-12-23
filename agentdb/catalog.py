@@ -38,6 +38,18 @@ def stem(word: str) -> str:
     return word
 
 
+def is_abbrev(tok: str, word: str) -> bool:
+    """tok abrevia word: prefijo (cust -> customer) o letras en orden con la
+    misma inicial (shp -> shipment, pmt -> payment). Solo abreviaturas de 3 a 5
+    letras de palabras al menos 2 letras más largas."""
+    if not (3 <= len(tok) <= 5) or len(word) < len(tok) + 2 or tok[0] != word[0] or tok.isdigit():
+        return False
+    if word.startswith(tok):
+        return True
+    it = iter(word)
+    return all(ch in it for ch in tok)
+
+
 def tokenize(text: str) -> list[str]:
     words = []
     for w in WORD.findall(text or ""):
@@ -159,9 +171,13 @@ class Catalog:
         declared = {t: frozenset(self.component(t)) for t in self.tables}
         found = []
         for t in self.tables.values():
+            npk = sum(x.pk for x in t.columns)
             for c in t.columns:
                 if c.fk:
                     continue
+                # Una columna que es por sí sola la clave no apunta a otra tabla; una parte
+                # de una clave compuesta (tabla puente como stk_lvl) sí puede.
+                own_key = c.pk and npk == 1
                 matches = []
                 same_matches, table_matches = [], []
                 for rt, rc in targets:
@@ -170,13 +186,23 @@ class Catalog:
                     keylike = rc.pk or re.search(r"(id|code|key|uuid|ref|no)$", compact(rc.name))
                     separate = (declared[t.name] != declared[rt]
                                 and len(declared[t.name]) > 1 and len(declared[rt]) > 1)
+                    # Un nombre específico (itm_id, cust_no) puede unir grupos separados;
+                    # uno corto o genérico (id, code) no, porque coincide por azar entre bases distintas.
+                    specific = len(compact(c.name)) >= 5 and rc.pk
                     if (c.name.lower() == rc.name.lower() and compact(c.name) not in GENERIC_COLUMNS
-                            and keylike and not c.pk and not separate):
-                        same_matches.append((rt, rc.name))
+                            and keylike and not own_key and (specific or not separate)):
+                        same_matches.append((rt, rc.name, rc.pk))
+                    # Prefijo de rol delante de la clave: orig_site_id -> site_mst.site_id.
+                    elif (rc.pk and len(compact(rc.name)) >= 5 and not own_key
+                            and c.name.lower().endswith("_" + rc.name.lower())):
+                        table_matches.append((rt, rc.name, True))
                     # El nombre de la tabla dentro de la columna es indicio fuerte: puede unir grupos separados.
-                    elif compact(c.name) in {compact(f) + compact(rc.name) for f in _singulars(rt)} and not c.pk:
-                        table_matches.append((rt, rc.name))
-                matches = same_matches or table_matches
+                    elif compact(c.name) in {compact(f) + compact(rc.name) for f in _singulars(rt)} and not own_key:
+                        table_matches.append((rt, rc.name, rc.pk))
+                # Si alguna coincidencia es la clave primaria, las columnas solo únicas no compiten.
+                if any(pk for _, _, pk in same_matches):
+                    same_matches = [m for m in same_matches if m[2]]
+                matches = [(rt, rc) for rt, rc, _ in (same_matches or table_matches)]
                 if 1 <= len(matches) <= 2:
                     for rt, rc in matches:
                         if frozenset((t.name, rt)) not in linked:
@@ -266,6 +292,7 @@ class Catalog:
         self._docs: dict[str, Counter] = {}
         self._col_terms: dict[tuple[str, str], set[str]] = {}
         self._compact: dict[str, list[str]] = {}
+        self._ident: dict[str, tuple[set[str], set[str]]] = {}
         for t in self.tables.values():
             tf: Counter = Counter()
             for w in tokenize(t.name):
@@ -281,6 +308,7 @@ class Catalog:
                         tf[w] += 1
                 self._col_terms[(t.name, c.name)] = terms
             self._compact[t.name] = [re.sub(r"[^a-z0-9]", "", c.name.lower()) for c in t.columns]
+            self._ident[t.name] = (set(tokenize(t.name)), {w for c in t.columns for w in tokenize(c.name)})
             for note in t.notes:
                 for w in tokenize(note):
                     tf[w] += 2
@@ -309,6 +337,7 @@ class Catalog:
             for w in {stem(t) for t in terms if len(t) >= 5}:
                 if any(w in c and w != c for c in self._compact.get(name, [])) and not tf.get(w):
                     s += 0.6 * self._idf.get(w, math.log(1 + len(self._docs)))
+            s += self._abbrev_score(name, terms)
             if s > 0:
                 scores[name] = s
         # Identificadores exactos: una columna poco común (NumGE1500, HGB) o el nombre
@@ -327,6 +356,26 @@ class Catalog:
         component = max(totals, key=totals.get)
         ranked = [(n, s if n in component else s * 0.5) for n, s in ranked]
         return sorted(ranked, key=lambda kv: -kv[1])
+
+    def _abbrev_tokens(self, table: str, term: str) -> tuple[bool, bool]:
+        """(en el nombre de la tabla, en alguna columna) si una abreviatura de term aparece ahí."""
+        if len(term) < 4 or term in self._docs.get(table, {}):
+            return False, False
+        tname, cols = self._ident.get(table, (set(), set()))
+        return any(is_abbrev(w, term) for w in tname), any(is_abbrev(w, term) for w in cols)
+
+    def _abbrev_score(self, table: str, terms: list[str]) -> float:
+        """Nombres abreviados de estilo heredado (shp_hdr, itm, cust_no): la palabra
+        completa de la intención puntúa en la tabla, con menos peso que una coincidencia."""
+        s = 0.0
+        full = math.log(1 + len(self._docs))
+        for w in set(terms):
+            in_name, in_cols = self._abbrev_tokens(table, w)
+            if in_name:
+                s += 0.8 * full
+            elif in_cols:
+                s += 0.3 * full
+        return s
 
     def _exact_hits(self, intent: str) -> dict[str, float]:
         words = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", intent or "") if len(w) >= 3}
@@ -366,7 +415,7 @@ class Catalog:
         compact = self._compact.get(table, [])
         out = set()
         for t in terms:
-            if tf.get(t) or (len(t) >= 5 and any(stem(t) in c for c in compact)):
+            if tf.get(t) or (len(t) >= 5 and any(stem(t) in c for c in compact)) or any(self._abbrev_tokens(table, t)):
                 out.add(t)
         return out
 
@@ -457,7 +506,8 @@ class Catalog:
             if t != table:
                 continue
             compact = re.sub(r"[^a-z0-9]", "", c.lower())
-            if ct & terms or any(w in compact for w in stems):
+            if (ct & terms or any(w in compact for w in stems)
+                    or any(is_abbrev(tok, w) for tok in tokenize(c) for w in terms if len(w) >= 4)):
                 out.add(c)
         return out
 

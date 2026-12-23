@@ -536,6 +536,33 @@ Para seguir mejorando hace falta otro tipo de prueba:
   aporten valor.
 - La medición por API con clave propia, para tener la cuenta exacta de tokens.
 
+### Esquema no conocido: base sintética `synth` (2026-12-23)
+
+BIRD es público y el modelo probablemente lo conoce. Para medir sin ese sesgo
+se generó una base de logística de una empresa ficticia
+(`python -m bench.synth.generate`; datos deterministas, semilla fija):
+
+- 32 tablas y unas 770.000 filas.
+- Nombres abreviados de estilo heredado (`shp_hdr`, `itm`, `cust`, `pmt`) y una
+  columna con mayúsculas (`"IsActive"`).
+- Códigos que se explican en tablas de referencia (`stat_cd` → `shp_stat`,
+  `reason_cd` → `rsn_ref`, regiones).
+- La mayoría de los joins sin declarar.
+- Tablas de distracción: una copia antigua y desfasada de los envíos
+  (`shp_hdr_bak_2023`), auditoría (150.000 filas), turnos y KPIs diarios.
+
+Hay 51 tareas (`python -m bench.synth.tasks`): 12 simples, 18 moderadas y 21
+difíciles. Las preguntas usan el lenguaje del negocio ("products",
+"shipments"), no los nombres de las tablas, y dicen qué columnas devolver, para
+que haya una sola interpretación. El script comprueba que ninguna referencia
+devuelve vacío ni tiene empates en un `LIMIT`. Se escribieron antes de ejecutar
+ningún brazo.
+
+**Cobertura de `find` sin modelo: 37 %** (19 de 51), frente al 89 % en BIRD. La
+búsqueda es léxica: "products" no se parece a `itm`, "shipments" a `shp_hdr` ni
+"employee" a `emp`. En BIRD los nombres de tabla y columna son casi palabras de
+la pregunta, y eso ocultaba esta debilidad.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el

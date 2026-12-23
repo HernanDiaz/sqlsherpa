@@ -13,21 +13,21 @@ from .config import dsn, load_env
 
 def main() -> None:
     load_env()
-    ro = dsn("bird")
-    gold_cache: dict[int, list] = {}
-    tasks = {}
-    for f in Path("bench/tasks").glob("bird_*.jsonl"):
-        for line in f.read_text(encoding="utf-8").splitlines():
+    gold_cache: dict[tuple, list] = {}
+    for d in sys.argv[1:]:
+        summary = json.loads((Path(d) / "summary.json").read_text(encoding="utf-8"))
+        ro = dsn(summary["db"])
+        tasks = {}
+        for line in Path(summary["tasks_file"]).read_text(encoding="utf-8").splitlines():
             if line.strip():
                 t = json.loads(line)
                 tasks[t["question_id"]] = t
-    for d in sys.argv[1:]:
         rows = [json.loads(l) for l in open(Path(d) / "results.jsonl", encoding="utf-8")]
         out = []
         for r in rows:
-            q = r["question_id"]
+            q = (summary["db"], r["question_id"])
             if q not in gold_cache:
-                gold_cache[q] = db.run_sql(ro, tasks[q]["SQL"], timeout_s=30)
+                gold_cache[q] = db.run_sql(ro, tasks[q[1]]["SQL"], timeout_s=30)
             ok = False
             if r.get("sql") and r["status"] == "submitted":
                 try:

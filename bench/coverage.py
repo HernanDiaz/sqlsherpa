@@ -2,7 +2,7 @@
 
 La intención es la pregunta más la pista de BIRD, como haría un agente.
 
-    python -m bench.coverage bench/tasks/bird_sample150.jsonl [-v]
+    python -m bench.coverage bench/tasks/bird_sample150.jsonl [-v] [--db=bird]
 """
 import json
 import re
@@ -29,7 +29,7 @@ def shown_tables(text: str) -> set[str]:
 def main() -> None:
     load_env()
     path, verbose = sys.argv[1], "-v" in sys.argv
-    d = dsn("bird")
+    d = dsn(next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--db=")), "bird"))
     catalog = Catalog.load(d)
     tasks = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
     full, by_n, chars = 0, Counter(), []
