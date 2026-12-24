@@ -33,6 +33,8 @@ FIND_STYLE = os.environ.get("AGENTDB_FIND_STYLE", "stats")
 # Con Sonnet, el formato compacto hacía que el agente reinterpretara la respuesta (-3 puntos).
 RESULT_FORMAT = os.environ.get("AGENTDB_RESULT_FORMAT", "json")
 JSON_MAX_CHARS = 4000
+# Filas leídas como mucho para el resumen de un resultado grande (sin rN).
+FETCH_ROWS = 10_000
 # Resultados guardados (rN, consultables en SQLite). Desactivados por defecto: en 1.609
 # consultas medidas, el agente recibió 153 resúmenes con rN y nunca volvió a consultarlos.
 SAVED_RESULTS = os.environ.get("AGENTDB_SAVED_RESULTS", "0") == "1"
@@ -115,6 +117,28 @@ def _sample_rows(table: str, columns: list[str]) -> list[tuple]:
         return []
 
 
+def _fetch(conn, sql: str, limit: int):
+    """Como mucho limit filas. Con un cursor en el servidor, Postgres deja de producir
+    filas cuando se alcanza el límite, en vez de enviar el resultado entero."""
+    try:
+        with conn.transaction():
+            with conn.cursor(name="agentdb_q") as cur:
+                cur.execute(sql)
+                if not cur.description:
+                    return None, [], False
+                names = [d.name for d in cur.description]
+                rows = cur.fetchmany(limit)
+                return names, rows, cur.fetchone() is not None
+    except psycopg.errors.SyntaxError:
+        # DECLARE solo admite SELECT/VALUES (no SHOW, EXPLAIN...): sin cursor en el servidor.
+        cur = conn.execute(sql)
+        if not cur.description:
+            return None, [], False
+        names = [d.name for d in cur.description]
+        rows = cur.fetchmany(limit)
+        return names, rows, cur.fetchone() is not None
+
+
 def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
     """Run read-only PostgreSQL. Big results are summarized and kept as rN (query with SELECT ... FROM rN, SQLite). dry_run validates only."""
     budget = max(100, budget)
@@ -131,12 +155,9 @@ def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
             if dry_run:
                 plan = conn.execute("EXPLAIN (FORMAT JSON) " + sql).fetchone()[0][0]["Plan"]
                 return f"Valid. Estimated rows: {int(plan.get('Plan Rows', 0))}, cost {plan.get('Total Cost')}."
-            cur = conn.execute(sql)
-            if not cur.description:
+            names, rows, capped = _fetch(conn, sql, MAX_ROWS if SAVED_RESULTS else FETCH_ROWS)
+            if names is None:
                 return "OK (no rows returned)."
-            names = [d.name for d in cur.description]
-            rows = cur.fetchmany(MAX_ROWS)
-            capped = cur.fetchone() is not None
     except psycopg.Error as e:
         return _error_text(e, sql)
     if RESULT_FORMAT == "table" and not capped and len(rows) <= 50:
@@ -154,7 +175,8 @@ def query(sql: str, budget: int = 300, dry_run: bool = False) -> str:
 
 if not SAVED_RESULTS:
     query.__doc__ = ("Run read-only PostgreSQL. Small results come back in full as JSON; big ones as "
-                     "sample rows plus a per-column summary. dry_run validates only.")
+                     "sample rows plus a summary of the first 10,000 rows. The database still runs the whole "
+                     "query: add LIMIT when you only need to look at rows. dry_run validates only.")
 
 
 def note(about: str, text: str) -> str:

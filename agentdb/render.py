@@ -256,7 +256,11 @@ def render_result(ref: str | None, names: list[str], rows: list[tuple], budget: 
         shown += 1
     out = head + (f" (showing {shown})" if shown < total else "") + "\n" + "\n".join(lines)
     if shown < total:
-        out += "\n" + _summary(names, rows)
+        summary = _summary(names, rows)
+        if capped:
+            # Solo se leyeron las primeras filas: el resumen no describe el resultado entero.
+            summary = summary.replace("summary:", f"summary of the first {total} rows (use SQL aggregates for exact totals):", 1)
+        out += "\n" + summary
         if ref:
             out += f"\nFull result kept as {ref}: query it with SELECT ... FROM {ref} (SQLite syntax)."
     return out

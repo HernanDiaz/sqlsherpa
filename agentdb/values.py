@@ -4,6 +4,7 @@ A diferencia del catálogo, esto sí lee filas: un recorrido por tabla candidata
 con tiempo límite y solo en tablas de tamaño moderado.
 """
 import re
+import time
 
 import psycopg
 from psycopg import sql as q
@@ -12,7 +13,8 @@ from .catalog import Catalog
 
 TEXT_TYPES = {"text", "varchar", "char"}
 MAX_ROWS = 300_000
-TIMEOUT_MS = 1500
+TIMEOUT_MS = 1500        # por sentencia
+BUDGET_MS = 1000         # total de recorridos por llamada a find
 MAX_LITERALS = 5
 MAX_COLUMNS = 40
 
@@ -58,6 +60,20 @@ def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> di
     found: dict[str, list[tuple[str, str, str]]] = {lit: [] for lit in lits}
     if not lits:
         return found
+    # Primero, sin leer filas: los valores frecuentes de pg_stats.
+    for tname in tables:
+        table = catalog.tables.get(tname)
+        for c in (table.columns if table else []):
+            if c.type in TEXT_TYPES and c.common:
+                common = {v.lower() for v, _ in c.common}
+                for lit in lits:
+                    if lit.lower() in common:
+                        found[lit].append((tname, c.name, "exact"))
+    pending = [lit for lit in lits if not found[lit]]
+    if not pending:
+        return _trim(found)
+    lits = pending
+    deadline = time.monotonic() + BUDGET_MS / 1000
     options = f"-c statement_timeout={TIMEOUT_MS} -c default_transaction_read_only=on"
     try:
         conn = psycopg.connect(dsn, autocommit=True, options=options)
@@ -68,6 +84,10 @@ def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> di
             table = catalog.tables.get(tname)
             if not table or table.rows > MAX_ROWS:
                 continue
+            left_ms = int((deadline - time.monotonic()) * 1000)
+            if left_ms < 50:
+                break
+            conn.execute(f"SET statement_timeout = {min(TIMEOUT_MS, left_ms)}")
             cols = [c.name for c in table.columns if c.type in TEXT_TYPES][:MAX_COLUMNS]
             if not cols:
                 continue
@@ -91,6 +111,10 @@ def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> di
                     found[lit].append((tname, col, "exact"))
                 elif partial:
                     found[lit].append((tname, col, "partial"))
+    return _trim(found)
+
+
+def _trim(found: dict) -> dict:
     # Si hay coincidencias exactas, las parciales sobran.
     for lit, hits in found.items():
         if any(k == "exact" for _, _, k in hits):
