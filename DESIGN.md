@@ -753,6 +753,132 @@ Estado de AgentDB tras v8, con Sonnet:
 
 Con Haiku, en `synth_b`, el acierto es igual y gasta 0,32 de los tokens de DBHub.
 
+### Carga sobre la base de datos (2026-12-24)
+
+`python -m bench.dbload <informe>` repite contra la base, en orden, las
+llamadas a herramientas que hicieron los agentes en una ejecución (su traza).
+Mide con `pg_stat_statements` (activado en `docker-compose.yml`) solo lo que
+hace el usuario de solo lectura de los conectores:
+
+- sentencias;
+- tiempo de ejecución en Postgres;
+- filas;
+- bloques leídos.
+
+Mide también la latencia de cada herramienta y el arranque.
+
+Primera medición (v8), por tarea:
+
+| Conjunto | Brazo | Sentencias | Tiempo en Postgres | Bloques (de disco) | Latencia p95 de la exploración |
+|---|---|---|---|---|---|
+| synth_b | DBHub | 45,9 | 30 ms | 7.087 (0) | 336 ms (`search_objects`) |
+| synth_b | AgentDB v8 | 3,0 | 50 ms | 558 (1) | 215 ms (`find`) |
+| BIRD no vista | DBHub | 41,4 | 30 ms | 10.316 (1.942) | 582 ms |
+| BIRD no vista | AgentDB v8 | 2,6 | 250 ms | 5.290 (4.148) | 2.039 ms |
+| BIRD conjunto C | DBHub | 39,0 | 32 ms | 12.165 (2.323) | 576 ms |
+| BIRD conjunto C | AgentDB v8 | 2,5 | 561 ms | 45.860 (35.942) | 1.648 ms |
+
+- **DBHub:** explora el esquema con muchas consultas pequeñas al catálogo.
+- **AgentDB:** hace pocas sentencias, pero `find` recorría tablas de hasta
+  300.000 filas para localizar los valores literales, con 1,5 s por tabla.
+
+**Cambios (v9):**
+
+- **`find`:** un literal que ya está entre los valores frecuentes de `pg_stats`
+  no se busca recorriendo la tabla. Los recorridos tienen un presupuesto total
+  de 1 s por llamada.
+- **`query`:** usa un cursor en el servidor y lee como mucho 10.000 filas. El
+  resumen dice que describe solo esas filas ("use SQL aggregates for exact
+  totals").
+- **Descripción de `query`:** pide `LIMIT` cuando solo se quieren mirar filas.
+
+Repitiendo exactamente las mismas llamadas:
+
+| Conjunto | `find` en Postgres, antes → después | p95 de `find` | Tiempo en Postgres por tarea |
+|---|---|---|---|
+| synth_b | 2,5 s → 1,9 s | 215 → 193 ms | 50 → 42 ms |
+| BIRD no vista | 34,6 s → 10,2 s | 2.039 → 1.029 ms | 250 → 94 ms |
+| BIRD conjunto C | 20,0 s → 6,9 s | 1.648 → 880 ms | 561 → 365 ms |
+
+La cobertura de `find` no cambia: synth 86 %, synth_b 90 %, BIRD 90 % y 91 %.
+
+**`query` no añade carga.** Las mismas 57 consultas del conjunto C cuestan en
+Postgres 15,6 s con AgentDB y 15,1 s con DBHub. El cursor en el servidor no
+ahorra en ellas, porque son agregaciones u ordenaciones sobre tablas de un
+millón de filas que Postgres ejecuta enteras de todos modos.
+
+**Un efecto sobre el agente:** con AgentDB los agentes ponen menos `LIMIT`. Como
+saben que el resultado llegará resumido, lanzan la consulta completa para
+mirarla:
+
+| Conjunto | Consultas con `LIMIT`, AgentDB v8 | DBHub |
+|---|---|---|
+| BIRD conjunto C | 5 % | 22 % |
+| BIRD no vista | 17 % | 23 % |
+
+Con la frase sobre `LIMIT` en la descripción (v9), la muestra no vista sube al
+22 % y el conjunto C sigue en el 5 %. Por eso, en el conjunto C, AgentDB pone
+más carga que DBHub (≈400 frente a 32 ms por tarea), aunque cada consulta cueste
+lo mismo con los dos.
+
+Resultados de v9 con Sonnet:
+
+| Conjunto | Acierto | Tokens/tarea | Postgres por tarea |
+|---|---|---|---|
+| BIRD no vista | 63,6 % (96) | 7.367 | 110 ms |
+| BIRD conjunto C | 66,1 % (41) | 8.088 | 426 ms |
+
+En el conjunto C, AgentDB ha resuelto 47, 43 y 41 en tres versiones seguidas.
+Las tareas perdidas (340 y 397, de 25.061 y 11.446 filas) reciben la misma
+salida de `find` en todas las versiones. El agente decide desde su primera
+consulta devolver `name` en vez de `id`, o filtrar `IS NOT NULL`, antes de ver
+ningún resultado. Parece variación del modelo con 31 tareas, pero no se
+descarta un efecto de la descripción de `query`.
+
+**Conclusión:** ninguno de los dos conectores ralentiza Postgres de forma
+apreciable. Son decenas o pocos cientos de milisegundos por tarea, frente a
+varios segundos del modelo por paso. AgentDB envía 5–15 veces menos sentencias,
+pero su búsqueda de valores lee datos reales y sus agentes acotan menos las
+consultas grandes.
+
+### Eficiencia de las consultas: R-VES de BIRD (2026-12-24)
+
+`python -m bench.ves <informe>` reproduce el R-VES oficial de BIRD Mini-Dev
+(`evaluation/evaluation_ves.py` de bird-bench/mini_dev):
+
+1. Solo puntúan las consultas correctas por igualdad exacta de filas.
+2. Se promedia tiempo_ref / tiempo_pred en ejecuciones repetidas (con conexión),
+   sin los valores a más de 3 desviaciones.
+3. Recompensa por tramos: 1,25 / 1 / 0,75 / 0,5 / 0,25.
+4. R-VES = media de √recompensa × 100.
+
+Diferencias con el original: 10 repeticiones en vez de 100, en serie.
+
+| Conjunto | Brazo | R-VES | EX estricta | R-VES / EX | Ratio mediano de tiempo | Consultas correctas 2 veces más lentas |
+|---|---|---|---|---|---|---|
+| BIRD no vista | DBHub (2 ejecuciones) | 59,0 / 59,4 | 62,9 % / 62,9 % | 0,94 | 1,01 | 1 |
+| BIRD no vista | AgentDB v8 | 53,5 | 56,3 % | 0,95 | 1,01 | 0 |
+| BIRD no vista | AgentDB v9 | 55,7 | 58,9 % | 0,95 | 1,02 | 0 |
+| BIRD conjunto C | DBHub | 71,1 | 77,4 % | 0,92 | 0,99 | 2 |
+| BIRD conjunto C | AgentDB v8 / v9 | 64,8 / 61,8 | 69,4 % / 66,1 % | 0,93 | 1,00 | 0 |
+| synth_b | DBHub | 94,0 | 100 % | 0,94 | 1,01 | 0 |
+| synth_b | AgentDB v8 | 94,4 | 100 % | 0,94 | 1,01 | 0 |
+
+- **Eficiencia de las consultas correctas:** es la misma con los dos
+  conectores. El ratio mediano ronda 1,0 y R-VES / EX es 0,92–0,95 en todos los
+  casos.
+- **Consultas lentas:** AgentDB no produjo ninguna consulta correcta mucho más
+  lenta que la referencia; DBHub produjo 3.
+- **Diferencias de R-VES:** salen enteras de las diferencias de acierto.
+- **Ruido de la medida:** cada ejecución incluye abrir la conexión, así que en
+  consultas rápidas el ratio ronda 1 por ruido. Por eso el techo práctico es
+  ≈94 y no 100.
+
+Como referencia, el repositorio de Mini-Dev publica R-VES en PostgreSQL de
+12–22 para modelos abiertos pequeños con un prompt de una sola consulta. No es
+comparable directamente: aquí se junta todo en una base de 75 tablas, el agente
+puede explorar, y se usan modelos actuales.
+
 ## 4. Orden de trabajo
 
 1. **Harness y línea base.** Cargar BIRD en Postgres, bucle de agente, medir el

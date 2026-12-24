@@ -101,6 +101,17 @@ Los brazos se definen en `bench/arms.toml`. Para comparar dos ejecuciones:
 `prepare_tasks` descarta las referencias que fallan o devuelven vacío y genera
 `bench/tasks/bird_sample150.jsonl` (muestra estratificada, semilla fija).
 
+## Carga sobre la base y eficiencia de las consultas
+
+```powershell
+.\.venv\Scripts\python.exe -m bench.dbload bench/reports/<dir>
+.\.venv\Scripts\python.exe -m bench.ves bench/reports/<dir> --iterations 10
+```
+
+`dbload` repite las llamadas a herramientas de una ejecución y mide con
+`pg_stat_statements` lo que cuestan en Postgres. `ves` calcula el R-VES de BIRD
+Mini-Dev de las consultas finales.
+
 ## Base sintética (esquema desconocido)
 
 ```powershell
