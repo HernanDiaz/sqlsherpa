@@ -904,3 +904,103 @@ bench/reports/  resultados por ejecución
   por igual a todos los brazos, pero añade ruido a la tasa de acierto.
 - **`note` puede guardar conclusiones erróneas** que contaminen sesiones
   futuras. En el MVP las notas se muestran marcadas como tales y se pueden borrar.
+
+### Clasificación de los fallos (2026-12-24)
+
+Revisé a mano los 66 fallos de AgentDB v9: 55 de la muestra no vista y 11 del
+conjunto C. Para cada uno comparé la pregunta, la pista (evidence), la consulta
+de referencia, la del agente y los resultados de las dos. Es un criterio mío,
+no una anotación independiente.
+
+| Tipo | No vista | Conjunto C | Total |
+|---|---|---|---|
+| Referencia errónea: la consulta del agente responde mejor a la pregunta | 29 | 1 | 30 (45 %) |
+| Pregunta ambigua: la del agente es una lectura razonable, pero distinta | 22 | 6 | 28 (42 %) |
+| Error real del agente | 4 | 4 | 8 (12 %) |
+
+- **Referencias erróneas.** Las más frecuentes son:
+  - cuentan filas cuando la pregunta pide pacientes, clientes o pilotos
+    (1080, 1169, 1256, 1302, 1490, 1525, 963);
+  - tienen errores de precedencia de `OR` (234, 1265);
+  - ordenan texto como si fuera número (879);
+  - usan otra columna que la que nombra la pregunta (26, 710, 694);
+  - devuelven algo distinto de lo pedido (129, 1322, 1482, 989).
+
+  DBHub falla casi todas, porque no se pueden acertar sin repetir el error de
+  la referencia.
+- **Ambiguas (28):**
+  - forma del resultado, 13: nombre o id, columnas de más, una fila por empate
+    o todas, suma o filas sueltas, JOIN interno o externo;
+  - definición de la métrica, 7: sobre qué se hace la media, filas o entidades;
+  - qué columna o tabla, 8: `patient.diagnosis` o `examination.diagnosis`,
+    `fundingtype` o `"Charter Funding Type"`, `"School Code"` o `cdscode`,
+    `constructorresults` o `constructorstandings`.
+- **Errores reales (8):**
+  - duplicados por un JOIN (201);
+  - `ORDER BY ... DESC` con `NULL` primero (726);
+  - `MIN` sobre una columna de texto con cadenas vacías (930);
+  - media sobre todos los años en vez de 2012 (1036);
+  - filtros que nadie pidió (`IS NOT NULL` en 397 y 27);
+  - preguntas malinterpretadas (83, 1011).
+
+Contando como acierto las tareas con referencia errónea, la muestra no vista
+pasaría del 63,6 % al 82,8 %. Los errores claros del agente son el 2,6 %. El
+14,6 % restante son preguntas que admiten más de una respuesta. Ese es el
+margen que puede reducir un sistema: preguntando, declarando la interpretación
+o con definiciones certificadas.
+
+### Aviso de ambigüedad en find (v10)
+
+`find` añade una línea cuando un concepto de la intención aparece como columna
+en dos o más de las tablas mostradas:
+
+```
+same concept in several tables (values may differ; use the one the question means and say which you used): examination.diagnosis vs patient.diagnosis
+```
+
+El aviso no cuenta:
+
+- las claves de join, que son el mismo dato;
+- las columnas que acaban en `id`;
+- nombres genéricos que en cada tabla significan otra cosa (`date`, `time`,
+  `type`, `text`, `amount`, `score`...).
+
+Una primera versión saltaba en el 37 % de las búsquedas; esta salta en el
+10 % de las de BIRD y en ninguna de `synth_b`.
+
+Resultados con Sonnet, comparados con v9:
+
+| Conjunto | v9 | v10 (con aviso) | Tokens/tarea v10 |
+|---|---|---|---|
+| BIRD no vista | 63,6 % (96) | 61,6 % (93) | 7.115 |
+| BIRD conjunto C | 66,1 % | 64,5 % (20/31) | 7.720 |
+
+**El aviso no cambia ninguna respuesta.** Saltó en 17 tareas de la muestra no
+vista y en 1 del conjunto C. En las 18, el agente acertó o falló igual que en
+v9. En las ambiguas (25, 1166, 1175, 1255) eligió las mismas columnas que
+antes.
+
+Las tareas que cambian entre v9 y v10 son otras, sin aviso, y salen en los dos
+sentidos:
+
+- ganadas: 1135, 1141, 1490 y 340;
+- perdidas: 11, 397, 959, 1068, 1147, 1381 y 964.
+
+Es la variación normal entre ejecuciones.
+
+**Era lo esperable.** Cuando la pregunta no dice qué columna quiere, avisar no
+le da al agente información para elegir mejor. Y en el benchmark no hay nadie a
+quien preguntar. El aviso cuesta unos 40 tokens en el 10 % de las búsquedas.
+
+Se queda activado por su valor en uso real: hace visible la ambigüedad para
+que el agente pueda declarar qué ha supuesto. Esto no se ha medido, porque el
+benchmark solo puntúa la consulta final, no el texto de la respuesta.
+
+**Dato aparte, con Opus 5.5.** Por error, una ejecución de v10 se lanzó con
+Opus 5.5 en vez de Sonnet. Sacó:
+
+- 76,2 % (115) en la muestra no vista, con 6.600 tokens de entrada por tarea;
+- 93,5 % (29/31) en el conjunto C.
+
+Con Sonnet son 61–64 %. No hay ejecución de DBHub con Opus para comparar, pero
+el modelo influye mucho más en el acierto que el conector.

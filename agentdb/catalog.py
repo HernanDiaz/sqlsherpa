@@ -24,6 +24,8 @@ STOP = {
 NUMERIC = {"int", "bigint", "smallint", "numeric", "real", "float8"}
 GENERIC_COLUMNS = {"id", "name", "code", "type", "date", "description", "status", "title", "text",
                    "value", "year", "url", "comment", "notes"}
+# Nombres que se repiten en muchas tablas con significados distintos: no son ambigüedad.
+AMBIGUOUS_GENERIC = GENERIC_COLUMNS | {"time", "amount", "score", "point", "language", "nationality"}
 
 
 def quote_ident(name: str) -> str:
@@ -546,6 +548,31 @@ class Catalog:
                     or any(is_abbrev(tok, w) for tok in tokenize(c) for w in terms if len(w) >= 4)):
                 out.add(c)
         return out
+
+    def ambiguities(self, intent: str, tables: list[str], limit: int = 3) -> list[tuple[str, list[tuple[str, str]]]]:
+        """Conceptos de la intención que están en columnas de varias tablas mostradas
+        (p. ej. diagnosis en patient y en examination). No cuenta las claves de join,
+        que son el mismo dato, ni nombres genéricos como date o type, que en cada
+        tabla significan otra cosa."""
+        terms = [t for t in tokenize(intent) if len(t) >= 4 and not t.isdigit()]
+        phrases = [(t, False) for t in terms] + [(a + b, True) for a, b in zip(terms, terms[1:])]
+        keys = {(a, ac) for a, ac, _, _ in self.joins} | {(b, bc) for _, _, b, bc in self.joins}
+        out, seen = [], set()
+        for p, bigram in phrases:
+            root = stem(p) if len(p) >= 5 else p
+            cols = []
+            for t in tables:
+                for c in self.tables[t].columns:
+                    comp = re.sub(r"[^a-z0-9]", "", c.name.lower())
+                    if c.pk or c.fk or (t, c.name) in keys or comp.endswith("id"):
+                        continue
+                    single = not bigram and p not in AMBIGUOUS_GENERIC and comp in (p, root, p + "s")
+                    if single or (bigram and p in comp):
+                        cols.append((t, c.name))
+            if len({t for t, _ in cols}) >= 2 and frozenset(cols) not in seen:
+                seen.add(frozenset(cols))
+                out.append((p, cols))
+        return out[:limit]
 
     def neighbors(self, table: str) -> set[str]:
         out = set()

@@ -193,6 +193,11 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
     out += values_line
     if joins:
         out += "\n\njoins: " + "; ".join(joins)
+    amb = catalog.ambiguities(intent, shown)
+    if amb:
+        parts = [" vs ".join(f"{quote_ident(t)}.{quote_ident(c)}" for t, c in cols) for _, cols in amb]
+        out += ("\n\nsame concept in several tables (values may differ; use the one the question means "
+                "and say which you used): " + "; ".join(parts))
     others = [quote_ident(n) for n, _ in ranked if n not in shown][:8]
     if omitted or others:
         out += "\n\nalso related: " + ", ".join(dict.fromkeys([quote_ident(n) for n in omitted] + others))
