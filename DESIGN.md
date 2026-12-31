@@ -1027,3 +1027,32 @@ esfuerzo medio:
   AgentDB en la muestra no vista. Con un modelo más capaz la diferencia
   desaparece. El resumen compacto de `find` basta para un modelo mejor, que
   necesita explorar menos.
+
+### Opus 5.5: AgentDB frente a DBHub (2026-12-31)
+
+AgentDB v10 (ejecución del 24) frente a DBHub (ejecución del 31), los dos con
+`claude-opus-5-5`, Claude Code CLI y esfuerzo medio:
+
+| Conjunto | Brazo | Acierto | Estricta | Tokens/tarea | Pasos | Coste |
+|---|---|---|---|---|---|---|
+| BIRD no vista (151) | AgentDB | 76,2 % (115) | 101 | 7.146 | 3,03 | 4,10 $ |
+| BIRD no vista (151) | DBHub | 77,5 % (117) | 105 | 15.843 | 3,60 | 7,87 $ |
+| BIRD conjunto C (31) | AgentDB | 93,5 % (29) | 29 | 7.643 | 2,94 | 0,95 $ |
+| BIRD conjunto C (31) | DBHub | 93,5 % (29) | 29 | 15.362 | 3,58 | 1,63 $ |
+
+- **Acierto prácticamente igual.** En la muestra no vista, DBHub resuelve 2
+  tareas que AgentDB no; AgentDB no resuelve ninguna que DBHub no resuelva. En
+  el conjunto C hay una tarea distinta en cada sentido.
+- **Tokens y coste:** AgentDB gasta 0,45–0,50 de los tokens y 0,52–0,58 del
+  coste de DBHub.
+
+Resumen por modelo, muestra no vista de BIRD (acierto, tokens/tarea):
+
+| Modelo | AgentDB | DBHub |
+|---|---|---|
+| Sonnet 5.5 | 61,6–63,6 %, ≈7.300 | 68,9 %, ≈17.000 |
+| Fable 5.2 | 73,5 %, 4.820 | 69,5 %, 13.233 |
+| Opus 5.5 | 76,2 %, 7.146 | 77,5 %, 15.843 |
+
+Con los modelos más capaces la diferencia de acierto entre conectores
+desaparece. AgentDB mantiene el ahorro de tokens con todos los modelos.
