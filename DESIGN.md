@@ -1004,3 +1004,26 @@ Opus 5.5 en vez de Sonnet. Sacó:
 
 Con Sonnet son 61–64 %. No hay ejecución de DBHub con Opus para comparar, pero
 el modelo influye mucho más en el acierto que el conector.
+
+### Fable 5.2 (2026-12-31)
+
+AgentDB v10 y DBHub con `claude-fable-5-2`, ejecutado con Claude Code CLI y
+esfuerzo medio:
+
+| Conjunto | Brazo | Acierto | Estricta | Tokens/tarea | Pasos | Coste |
+|---|---|---|---|---|---|---|
+| BIRD no vista (151) | AgentDB | 73,5 % (111) | 104 | 4.820 | 2,28 | 5,92 $ |
+| BIRD no vista (151) | DBHub | 69,5 % (105) | 94 | 13.233 | 3,52 | 15,04 $ |
+| BIRD conjunto C (31) | AgentDB | 87,1 % (27) | 27 | 4.832 | 2,23 | 1,20 $ |
+| BIRD conjunto C (31) | DBHub | 87,1 % (27) | 27 | 11.798 | 3,42 | 2,89 $ |
+
+- **Tokens:** AgentDB gasta entre 0,36 y 0,41 de los tokens de DBHub y 0,40 del
+  coste.
+- **Acierto:** con Fable, AgentDB empata en el conjunto C y supera a DBHub en la
+  muestra no vista. Son 8 tareas que solo resuelve AgentDB frente a 2 que solo
+  resuelve DBHub. Con 10 tareas distintas, la diferencia apunta a favor pero no
+  es concluyente (p ≈ 0,11 con la prueba binomial exacta).
+- **Comparación con Sonnet:** con Sonnet, DBHub sacaba unos 5 puntos más que
+  AgentDB en la muestra no vista. Con un modelo más capaz la diferencia
+  desaparece. El resumen compacto de `find` basta para un modelo mejor, que
+  necesita explorar menos.
