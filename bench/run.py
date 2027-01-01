@@ -13,7 +13,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import agent, cli_agent, db, evaluate
+from . import agent, cli_agent, codex_agent, db, evaluate
 from .config import ROOT, dsn, load_env
 from .mcp_client import open_server
 
@@ -106,6 +106,8 @@ async def run(args, client=None) -> dict:
     tasks = gold_results(load_tasks(Path(args.tasks), args.limit), ro_dsn)
     if args.runner == "api":
         client = client or anthropic.AsyncAnthropic(max_retries=5)
+    elif args.runner == "codex":
+        codex = codex_agent.find_cli()
     else:
         cli = cli_agent.find_cli()
         mcp_config = cli_agent.write_mcp_config(arm)
@@ -136,6 +138,11 @@ async def run(args, client=None) -> dict:
               f"{result['steps']} pasos, {result['input_tokens'] + result['output_tokens']} tokens", flush=True)
 
     async def worker() -> None:
+        if args.runner == "codex":
+            solve = lambda t: codex_agent.run_task(codex, arm, t, args.model, args.effort, args.max_steps)
+            while not queue.empty():
+                await process(*queue.get_nowait(), solve)
+            return
         if args.runner == "cli":
             # Claude Code arranca su propio servidor MCP en cada tarea.
             solve = lambda t: cli_agent.run_task(cli, mcp_config, t, args.model, args.effort, args.max_steps)
@@ -172,16 +179,19 @@ def main() -> None:
     p.add_argument("--arm", required=True)
     p.add_argument("--db", required=True, help="base de datos en el Postgres del benchmark")
     p.add_argument("--tasks", required=True, help="fichero JSONL de tareas")
-    p.add_argument("--runner", default="api", choices=["api", "cli"],
-                   help="api: Messages API con ANTHROPIC_API_KEY; cli: Claude Code headless con su sesión")
-    p.add_argument("--model", default="claude-opus-5-5")
+    p.add_argument("--runner", default="api", choices=["api", "cli", "codex"],
+                   help="api: Messages API con ANTHROPIC_API_KEY; cli: Claude Code headless con su sesión; codex: OpenAI Codex CLI con su sesión")
+    p.add_argument("--model", default=None, help="por defecto claude-opus-5-5; con --runner codex, el modelo por defecto de Codex")
     p.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     p.add_argument("--reps", type=int, default=1)
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--concurrency", type=int, default=2)
     p.add_argument("--max-steps", type=int, default=15)
     p.add_argument("--notes", default=None, help="fichero de notas persistentes para los brazos que usan ${NOTES}")
-    summary = asyncio.run(run(p.parse_args()))
+    args = p.parse_args()
+    if args.model is None and args.runner != "codex":
+        args.model = "claude-opus-5-5"
+    summary = asyncio.run(run(args))
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 
 

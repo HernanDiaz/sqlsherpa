@@ -1056,3 +1056,44 @@ Resumen por modelo, muestra no vista de BIRD (acierto, tokens/tarea):
 
 Con los modelos más capaces la diferencia de acierto entre conectores
 desaparece. AgentDB mantiene el ahorro de tokens con todos los modelos.
+
+## OpenAI Codex (gpt-5.6-luna): AgentDB frente a DBHub
+
+Para ver si el resultado depende de Claude, se añadió un tercer modo al banco,
+`--runner codex` (`bench/codex_agent.py`): Codex CLI 0.150 en modo `exec --json`
+con la sesión de ChatGPT del usuario. Se desactivan el shell y el resto de
+herramientas propias, se ignora `~/.codex/config.toml`, las instrucciones base se
+sustituyen por el mismo prompt corto del modo `cli` y el servidor MCP del brazo
+se pasa con `-c mcp_servers.arm.*` (aprobación automática de herramientas).
+Esfuerzo de razonamiento `medium`. Codex no informa de coste ni de número de
+peticiones al modelo: `pasos` = llamadas a herramientas + 1.
+
+Una primera tanda con 6 procesos a la vez se descartó: el plan de ChatGPT
+respondió 429 en el 70 % de las tareas (guardada en `bench/reports/_codex_429/`).
+Se repitió en serie (concurrencia 1, con reintento ante 429, que no hizo falta).
+
+| Conjunto | Brazo | Acierto | Estricto | Tokens/tarea | Llamadas | Chars de resultados | s/tarea |
+|---|---|---|---|---|---|---|---|
+| Holdout (151) | AgentDB | **58,9 %** (89) | 77 | **21.104** | 2,38 | 3.360 | 21 |
+| Holdout (151) | DBHub | 55,0 % (83) | 71 | 50.636 | 4,99 | 61.546 | 32 |
+| Conjunto C (31) | AgentDB | **67,7 %** (21) | 21 | **24.442** | 2,61 | 6.680 | 22 |
+| Conjunto C (31) | DBHub | 54,8 % (17) | 17 | 59.595 | 5,48 | 170.208 | 32 |
+
+Informes: `20270101-102548_agentdb_codex`, `20270101-111905_dbhub_codex`,
+`20270101-123858_agentdb_codex`, `20270101-125038_dbhub_codex`.
+
+- Holdout: 10 tareas solo las resuelve AgentDB y 4 solo DBHub (p≈0,18);
+  conjunto C: 4 frente a 0 (p≈0,13). Ninguna diferencia es significativa por
+  sí sola, pero las dos van en la misma dirección.
+- AgentDB usa 0,41 de los tokens de DBHub, la mitad de llamadas, y tarda un
+  tercio menos. Los resultados de DBHub ocupan 18–25 veces más caracteres.
+- Los tokens absolutos no son comparables con los de Claude: otro tokenizador
+  y unos 5.000 tokens fijos de Codex por petición (sus instrucciones y
+  herramientas internas, p. ej. `list_mcp_resources`), que pesan más en el brazo
+  con más llamadas. El 70–76 % de la entrada se lee de caché.
+- El acierto de gpt-5.6-luna queda por debajo de Sonnet 5.5, en parte porque
+  el prompt corto sustituye al de Codex, que no está pensado para SQL; no se
+  ajustó nada para Codex.
+
+Conclusión: con un agente y un modelo de otro proveedor, AgentDB mantiene el
+ahorro (≈60 % menos tokens) y además acierta algo más que DBHub.

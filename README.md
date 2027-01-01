@@ -84,6 +84,17 @@ En modo `cli` el agente entrega la consulta en un bloque ```sql en vez de con
 `submit_sql`, y Claude Code añade unos 900 tokens de contexto propio por
 petición, iguales en todos los brazos.
 
+Con OpenAI Codex CLI y su sesión (`codex login`), sin clave de API:
+
+```powershell
+.\.venv\Scripts\python.exe -m bench.run --runner codex --model gpt-5.6-luna --arm agentdb --db bird --tasks bench/tasks/bird_large.jsonl
+```
+
+En modo `codex` se desactivan el shell y las demás herramientas de Codex, se
+ignora `~/.codex/config.toml` y sus instrucciones base se sustituyen por el
+mismo prompt corto; el servidor MCP del brazo se pasa con `-c mcp_servers.arm.*`.
+Codex no tiene límite de turnos (se corta a los 600 s) y no informa del coste.
+
 Los resultados quedan en `bench/reports/<fecha>_<brazo>_<modo>/` (`results.jsonl` y `summary.json`).
 Los brazos se definen en `bench/arms.toml`. Para comparar dos ejecuciones:
 
