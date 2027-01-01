@@ -9,9 +9,9 @@ import re
 import sys
 from collections import Counter
 
-from agentdb import values
-from agentdb.catalog import Catalog
-from agentdb.render import render_find
+from sqlsherpa import values
+from sqlsherpa.catalog import Catalog
+from sqlsherpa.render import render_find
 from .config import dsn, load_env
 
 

@@ -1,4 +1,10 @@
-# AgentDB — diseño del MVP y del benchmark
+# SQLSherpa — diseño del MVP y del benchmark
+
+> El proyecto se llamó **AgentDB** durante el desarrollo y pasó a llamarse
+> SQLSherpa al publicarse (2027-01-01), porque el nombre ya estaba en uso. Este
+> documento es el diario de diseño y conserva el nombre antiguo; el paquete
+> `agentdb`, las variables `AGENTDB_*` y los brazos `agentdb*` son hoy
+> `sqlsherpa`, `SQLSHERPA_*` y `sqlsherpa*`.
 
 Estado: borrador inicial (2026-12-22). Nada implementado todavía.
 

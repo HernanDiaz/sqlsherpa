@@ -56,7 +56,7 @@ def write_mcp_config(arm: dict) -> Path:
     env = dict(arm["env"])
     env["PYTHONPATH"] = str(ROOT)
     config = {"mcpServers": {SERVER_NAME: {"command": command, "args": arm["args"], "env": env}}}
-    fd, path = tempfile.mkstemp(prefix="agentdb-mcp-", suffix=".json")
+    fd, path = tempfile.mkstemp(prefix="sqlsherpa-mcp-", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(config, f)
     return Path(path)
@@ -84,7 +84,7 @@ def _workdir() -> str:
     """
     global _WORKDIR
     if _WORKDIR is None:
-        _WORKDIR = tempfile.mkdtemp(prefix="agentdb-cli-")
+        _WORKDIR = tempfile.mkdtemp(prefix="sqlsherpa-cli-")
     return _WORKDIR
 
 

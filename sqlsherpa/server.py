@@ -1,14 +1,15 @@
-"""Servidor MCP de AgentDB.
+"""Servidor MCP de SQLSherpa.
 
-    AGENTDB_DSN=postgresql://... python -m agentdb.server
+    SQLSHERPA_DSN=postgresql://... python -m sqlsherpa.server
 
-Las notas viven en memoria del proceso salvo que se defina AGENTDB_NOTES con
-la ruta de un fichero JSON donde persistirlas. AGENTDB_TOOLS (p. ej. "find,query,note")
+Las notas viven en memoria del proceso salvo que se defina SQLSHERPA_NOTES con
+la ruta de un fichero JSON donde persistirlas. SQLSHERPA_TOOLS (p. ej. "find,query,note")
 limita las herramientas expuestas.
 """
 import difflib
 import json
 import os
+import sys
 import re
 from pathlib import Path
 
@@ -21,25 +22,25 @@ from .render import fmt_value, render_find, render_result
 from .results import MAX_ROWS, ResultStore
 from . import values
 
-DSN = os.environ["AGENTDB_DSN"]
-NOTES_FILE = os.environ.get("AGENTDB_NOTES")
-TIMEOUT_MS = int(os.environ.get("AGENTDB_TIMEOUT_MS", "30000"))
+DSN = os.environ.get("SQLSHERPA_DSN") or sys.exit("Define SQLSHERPA_DSN con la conexión de solo lectura (postgresql://usuario:clave@host:5432/base).")
+NOTES_FILE = os.environ.get("SQLSHERPA_NOTES")
+TIMEOUT_MS = int(os.environ.get("SQLSHERPA_TIMEOUT_MS", "30000"))
 # "stats" (estadísticas en todas las columnas detalladas) o "rows" (solo en las pedidas, más filas de ejemplo).
-FIND_STYLE = os.environ.get("AGENTDB_FIND_STYLE", "stats")
+FIND_STYLE = os.environ.get("SQLSHERPA_FIND_STYLE", "stats")
 # Formato de los resultados de query:
 #   "json" (por defecto): filas completas en JSON si caben en JSON_MAX_CHARS; si no, resumen + rN.
 #   "compact": siempre tabla compacta con presupuesto, resumen y rN.
 #   "table": tabla Markdown completa hasta 50 filas (variante de diagnóstico).
 # Con Sonnet, el formato compacto hacía que el agente reinterpretara la respuesta (-3 puntos).
-RESULT_FORMAT = os.environ.get("AGENTDB_RESULT_FORMAT", "json")
+RESULT_FORMAT = os.environ.get("SQLSHERPA_RESULT_FORMAT", "json")
 JSON_MAX_CHARS = 4000
 # Filas leídas como mucho para el resumen de un resultado grande (sin rN).
 FETCH_ROWS = 10_000
 # Resultados guardados (rN, consultables en SQLite). Desactivados por defecto: en 1.609
 # consultas medidas, el agente recibió 153 resúmenes con rN y nunca volvió a consultarlos.
-SAVED_RESULTS = os.environ.get("AGENTDB_SAVED_RESULTS", "0") == "1"
+SAVED_RESULTS = os.environ.get("SQLSHERPA_SAVED_RESULTS", "0") == "1"
 
-mcp = MCPServer("agentdb")
+mcp = MCPServer("sqlsherpa")
 catalog = Catalog.load(DSN)
 store = ResultStore()
 
@@ -122,7 +123,7 @@ def _fetch(conn, sql: str, limit: int):
     filas cuando se alcanza el límite, en vez de enviar el resultado entero."""
     try:
         with conn.transaction():
-            with conn.cursor(name="agentdb_q") as cur:
+            with conn.cursor(name="sqlsherpa_q") as cur:
                 cur.execute(sql)
                 if not cur.description:
                     return None, [], False
@@ -201,14 +202,18 @@ if NOTES_FILE:
         "you had to discover that find did not show: a code's meaning, a stale or duplicate table, a "
         "non-obvious join or filter. One short fact per call, about='table' or 'table.column'.")
 
-# AGENTDB_TOOLS elige las herramientas expuestas (cada una cuesta contexto en cada
+# SQLSHERPA_TOOLS elige las herramientas expuestas (cada una cuesta contexto en cada
 # petición del agente). Por defecto find y query: en 162 tareas Sonnet nunca llamó a
-# note, que costaba unos 120 tokens por petición. Las notas del fichero AGENTDB_NOTES
+# note, que costaba unos 120 tokens por petición. Las notas del fichero SQLSHERPA_NOTES
 # se muestran en find aunque la herramienta no esté expuesta.
-ENABLED = [t.strip() for t in os.environ.get("AGENTDB_TOOLS", "find,query").split(",") if t.strip()]
+ENABLED = [t.strip() for t in os.environ.get("SQLSHERPA_TOOLS", "find,query").split(",") if t.strip()]
 for _fn in (find, query, note):
     if _fn.__name__ in ENABLED:
         mcp.add_tool(_fn, structured_output=False)
 
-if __name__ == "__main__":
+def main() -> None:
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()

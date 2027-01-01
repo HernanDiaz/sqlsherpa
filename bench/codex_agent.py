@@ -75,7 +75,7 @@ _INSTRUCTIONS: Path | None = None
 def _instructions_file() -> Path:
     global _INSTRUCTIONS
     if _INSTRUCTIONS is None:
-        fd, path = tempfile.mkstemp(prefix="agentdb-codex-", suffix=".md")
+        fd, path = tempfile.mkstemp(prefix="sqlsherpa-codex-", suffix=".md")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(SYSTEM + "\n")
         _INSTRUCTIONS = Path(path)

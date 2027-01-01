@@ -12,50 +12,50 @@ description = "DBHub (Bytebase), conector MCP genérico. Requiere descargarlo co
 command = "npx"
 args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--dsn", "${DSN}"]
 
-[agentdb]
-description = "AgentDB con su configuración por defecto (find y query; antes de 2026-12-23 también note)"
+[sqlsherpa]
+description = "SQLSherpa con su configuración por defecto (find y query; antes de 2026-12-23 también note)"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}" }
 
-[agentdb_lean]
-description = "AgentDB solo con find y query (igual que el valor por defecto desde 2026-12-23)"
+[sqlsherpa_lean]
+description = "SQLSherpa solo con find y query (igual que el valor por defecto desde 2026-12-23)"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}", AGENTDB_TOOLS = "find,query" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}", SQLSHERPA_TOOLS = "find,query" }
 
-[agentdb_rows]
-description = "AgentDB con find sin estadísticas en columnas no pedidas, sin % de nulos y con 3 filas de ejemplo"
+[sqlsherpa_rows]
+description = "SQLSherpa con find sin estadísticas en columnas no pedidas, sin % de nulos y con 3 filas de ejemplo"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}", AGENTDB_FIND_STYLE = "rows" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}", SQLSHERPA_FIND_STYLE = "rows" }
 
-[agentdb_query]
-description = "Diagnóstico: solo la herramienta query de AgentDB (sin find); el esquema se explora con SQL"
+[sqlsherpa_query]
+description = "Diagnóstico: solo la herramienta query de SQLSherpa (sin find); el esquema se explora con SQL"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}", AGENTDB_TOOLS = "query" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}", SQLSHERPA_TOOLS = "query" }
 
-[agentdb_json]
-description = "Diagnóstico: AgentDB con los resultados de query en JSON completo, como DBHub"
+[sqlsherpa_json]
+description = "Diagnóstico: SQLSherpa con los resultados de query en JSON completo, como DBHub"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}", AGENTDB_RESULT_FORMAT = "json" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}", SQLSHERPA_RESULT_FORMAT = "json" }
 
-[agentdb_table]
-description = "AgentDB con resultados pequeños (hasta 50 filas) en tabla Markdown completa, sin cabecera rN"
+[sqlsherpa_table]
+description = "SQLSherpa con resultados pequeños (hasta 50 filas) en tabla Markdown completa, sin cabecera rN"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}", AGENTDB_RESULT_FORMAT = "table" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}", SQLSHERPA_RESULT_FORMAT = "table" }
 
-[agentdb_mem]
-description = "AgentDB con notas persistentes entre tareas (fichero --notes); la descripción de note invita a guardar lo aprendido"
+[sqlsherpa_mem]
+description = "SQLSherpa con notas persistentes entre tareas (fichero --notes); la descripción de note invita a guardar lo aprendido"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}", AGENTDB_NOTES = "${NOTES}", AGENTDB_TOOLS = "find,query,note" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}", SQLSHERPA_NOTES = "${NOTES}", SQLSHERPA_TOOLS = "find,query,note" }
 
-[agentdb_saved]
-description = "AgentDB con resultados guardados rN (el comportamiento por defecto hasta 2026-12-23)"
+[sqlsherpa_saved]
+description = "SQLSherpa con resultados guardados rN (el comportamiento por defecto hasta 2026-12-23)"
 command = "python"
-args = ["-m", "agentdb.server"]
-env = { AGENTDB_DSN = "${DSN}", AGENTDB_SAVED_RESULTS = "1" }
+args = ["-m", "sqlsherpa.server"]
+env = { SQLSHERPA_DSN = "${DSN}", SQLSHERPA_SAVED_RESULTS = "1" }

@@ -4,3 +4,6 @@ __pycache__/
 .env
 data/
 bench/reports/
+*.egg-info/
+build/
+dist/

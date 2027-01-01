@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CONTAINER = "agentdb-bench-pg"
+CONTAINER = "sqlsherpa-bench-pg"
 
 # Credenciales de prueba del contenedor local (ver docker-compose.yml).
 ADMIN_USER, ADMIN_PASSWORD = "bench", "bench"
