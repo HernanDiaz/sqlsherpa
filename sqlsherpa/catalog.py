@@ -33,6 +33,23 @@ def quote_ident(name: str) -> str:
     return name if SAFE_IDENT.match(name) else '"' + name.replace('"', '""') + '"'
 
 
+# Nombre con el que se muestra cada tabla -> (esquema, relación). Las tablas del esquema
+# por defecto se muestran sin esquema; las demás, como esquema.tabla.
+_RELATIONS: dict[str, tuple[str, str]] = {}
+
+
+def quote_table(name: str) -> str:
+    """La tabla tal como hay que escribirla en SQL, con su esquema si no es el de por defecto."""
+    schema, rel = _RELATIONS.get(name, ("", name))
+    return quote_ident(rel) if name == rel else f"{quote_ident(schema)}.{quote_ident(rel)}"
+
+
+def table_ident(name: str) -> q.Identifier:
+    """Identificador de psycopg siempre cualificado, para las consultas internas."""
+    schema, rel = _RELATIONS.get(name, ("", name))
+    return q.Identifier(schema, rel) if schema else q.Identifier(rel)
+
+
 def stem(word: str) -> str:
     for suffix in ("ing", "ed", "es", "er", "s"):
         if len(word) - len(suffix) >= 4 and word.endswith(suffix):
@@ -84,6 +101,8 @@ class Table:
     name: str
     rows: int
     columns: list[Column]
+    schema: str = ""
+    kind: str = "table"            # table, view, materialized view, foreign table
     notes: list[str] = field(default_factory=list)
     content: list[tuple[str, ...]] = field(default_factory=list)   # todas las filas, solo tablas diminutas
 
@@ -106,7 +125,7 @@ def _values_included(conn, a: str, ac: str, b: str, bc: str) -> bool:
     """¿Están en b.bc al menos el 95 % de una muestra de valores distintos de a.ac?"""
     stmt = q.SQL("SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM {b} WHERE {b}.{bc} = s.v)) "
                  "FROM (SELECT DISTINCT {ac} AS v FROM {a} WHERE {ac} IS NOT NULL LIMIT 300) s").format(
-        a=q.Identifier(a), ac=q.Identifier(ac), b=q.Identifier(b), bc=q.Identifier(bc))
+        a=table_ident(a), ac=q.Identifier(ac), b=table_ident(b), bc=q.Identifier(bc))
     try:
         total, inside = conn.execute(stmt).fetchone()
     except psycopg.Error:
@@ -120,14 +139,16 @@ SMALL_ROWS, SMALL_COLS = 30, 4
 def _load_small_tables(dsn: str, tables: dict) -> None:
     """Contenido completo de las tablas de referencia diminutas (códigos y su
     significado): cuesta pocos caracteres y evita una consulta para leerlas."""
-    small = [t for t in tables.values() if t.rows <= SMALL_ROWS and len(t.columns) <= SMALL_COLS]
+    # Solo tablas: una vista con 0 filas estimadas puede ser cara de leer.
+    small = [t for t in tables.values()
+             if t.kind == "table" and t.rows <= SMALL_ROWS and len(t.columns) <= SMALL_COLS]
     if not small:
         return
     try:
         with psycopg.connect(dsn, autocommit=True, options="-c statement_timeout=2000") as conn:
             for t in small:
                 try:
-                    stmt = q.SQL("SELECT * FROM {} LIMIT {}").format(q.Identifier(t.name), q.Literal(SMALL_ROWS + 1))
+                    stmt = q.SQL("SELECT * FROM {} LIMIT {}").format(table_ident(t.name), q.Literal(SMALL_ROWS + 1))
                     rows = conn.execute(stmt).fetchall()
                 except psycopg.Error:
                     continue
@@ -166,7 +187,7 @@ class Catalog:
         for t in tables.values():
             for c in t.columns:
                 if c.fk:
-                    rt, rc = c.fk.split(".", 1)
+                    rt, rc = c.fk.rsplit(".", 1)
                     self.joins.append((t.name, c.name, rt, rc))
         self.inferred: set[tuple[str, str, str, str]] = set()
         self._infer_joins(dsn)
@@ -187,12 +208,22 @@ class Catalog:
         def compact(name: str) -> str:
             return re.sub(r"[^a-z0-9]", "", name.lower())
 
+        # Índices para no comparar cada columna con cada clave (con cientos de tablas
+        # serían millones de comparaciones): solo se evalúan las candidatas posibles.
         targets = []
         for t in self.tables.values():
             for c in t.columns:
                 unique = c.pk or (t.rows > 0 and c.n_distinct is not None and c.n_distinct >= 0.95 * t.rows)
                 if unique and sum(x.pk for x in t.columns) <= 1:
                     targets.append((t.name, c))
+        by_name, by_pk_name, by_form = defaultdict(list), defaultdict(list), defaultdict(list)
+        for i, (rt, rc) in enumerate(targets):
+            by_name[rc.name.lower()].append(i)
+            if rc.pk and len(compact(rc.name)) >= 5:
+                by_pk_name[rc.name.lower()].append(i)
+            rel = _RELATIONS.get(rt, ("", rt))[1]
+            for f in _singulars(rel):
+                by_form[compact(f) + compact(rc.name)].append(i)
         linked = {frozenset((a, b)) for a, _, b, _ in self.joins}
         declared = {t: frozenset(self.component(t)) for t in self.tables}
         found = []
@@ -204,27 +235,41 @@ class Catalog:
                 # Una columna que es por sí sola la clave no apunta a otra tabla; una parte
                 # de una clave compuesta (tabla puente como stk_lvl) sí puede.
                 own_key = c.pk and npk == 1
-                matches = []
-                same_matches, table_matches = [], []
-                for rt, rc in targets:
-                    if rt == t.name or family(rc.type) != family(c.type):
-                        continue
-                    keylike = rc.pk or re.search(r"(id|code|key|uuid|ref|no)$", compact(rc.name))
-                    separate = (declared[t.name] != declared[rt]
-                                and len(declared[t.name]) > 1 and len(declared[rt]) > 1)
-                    # Un nombre específico (itm_id, cust_no) puede unir grupos separados;
-                    # uno corto o genérico (id, code) no, porque coincide por azar entre bases distintas.
-                    specific = len(compact(c.name)) >= 5 and rc.pk
-                    if (c.name.lower() == rc.name.lower() and compact(c.name) not in GENERIC_COLUMNS
-                            and keylike and not own_key and (specific or not separate)):
-                        same_matches.append((rt, rc.name, rc.pk))
-                    # Prefijo de rol delante de la clave: orig_site_id -> site_mst.site_id.
-                    elif (rc.pk and len(compact(rc.name)) >= 5 and not own_key
-                            and c.name.lower().endswith("_" + rc.name.lower())):
-                        table_matches.append((rt, rc.name, True))
-                    # El nombre de la tabla dentro de la columna es indicio fuerte: puede unir grupos separados.
-                    elif compact(c.name) in {compact(f) + compact(rc.name) for f in _singulars(rt)} and not own_key:
-                        table_matches.append((rt, rc.name, rc.pk))
+                low, comp = c.name.lower(), compact(c.name)
+                cand = set(by_name.get(low, [])) | set(by_form.get(comp, []))
+                for k, ch in enumerate(low):
+                    if ch == "_":
+                        cand.update(by_pk_name.get(low[k + 1:], []))
+                if not cand:
+                    continue
+                # Primero las tablas del mismo esquema: una coincidencia en otro esquema
+                # no debe tapar la buena (public.match.league_id -> sports.league).
+                ordered = sorted(cand)
+                same_schema = [i for i in ordered if self.tables[targets[i][0]].schema == t.schema]
+                for group in (same_schema, [i for i in ordered if i not in same_schema]):
+                    same_matches, table_matches = [], []
+                    for i in group:
+                        rt, rc = targets[i]
+                        if rt == t.name or family(rc.type) != family(c.type):
+                            continue
+                        keylike = rc.pk or re.search(r"(id|code|key|uuid|ref|no)$", compact(rc.name))
+                        separate = (declared[t.name] != declared[rt]
+                                    and len(declared[t.name]) > 1 and len(declared[rt]) > 1)
+                        # Un nombre específico (itm_id, cust_no) puede unir grupos separados;
+                        # uno corto o genérico (id, code) no, porque coincide por azar entre bases distintas.
+                        specific = len(comp) >= 5 and rc.pk
+                        if (low == rc.name.lower() and comp not in GENERIC_COLUMNS
+                                and keylike and not own_key and (specific or not separate)):
+                            same_matches.append((rt, rc.name, rc.pk))
+                        # Prefijo de rol delante de la clave: orig_site_id -> site_mst.site_id.
+                        elif (rc.pk and len(compact(rc.name)) >= 5 and not own_key
+                                and low.endswith("_" + rc.name.lower())):
+                            table_matches.append((rt, rc.name, True))
+                        # El nombre de la tabla dentro de la columna es indicio fuerte: puede unir grupos separados.
+                        elif i in by_form.get(comp, ()) and not own_key:
+                            table_matches.append((rt, rc.name, rc.pk))
+                    if same_matches or table_matches:
+                        break
                 # Si alguna coincidencia es la clave primaria, las columnas solo únicas no compiten.
                 if any(pk for _, _, pk in same_matches):
                     same_matches = [m for m in same_matches if m[2]]
@@ -246,46 +291,77 @@ class Catalog:
     # ---------- carga ----------
 
     @classmethod
-    def load(cls, dsn: str, schema: str = "public") -> "Catalog":
+    def load(cls, dsn: str, schemas: list[str] | None = None) -> "Catalog":
+        """schemas: esquemas a leer; por defecto todos los que el usuario puede usar,
+        salvo los del sistema. Incluye tablas, tablas particionadas (no sus
+        particiones), vistas, vistas materializadas y tablas externas."""
         with psycopg.connect(dsn, autocommit=True) as conn:
+            path = conn.execute("SELECT current_schemas(false)").fetchone()[0] or []
+            if not schemas:
+                schemas = [r[0] for r in conn.execute(
+                    "SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' "
+                    "AND nspname <> 'information_schema' AND has_schema_privilege(oid, 'USAGE') "
+                    "ORDER BY nspname").fetchall()]
             cols = conn.execute(
-                "SELECT table_name, column_name, data_type, is_nullable = 'YES' "
-                "FROM information_schema.columns WHERE table_schema = %s "
-                "ORDER BY table_name, ordinal_position", (schema,)).fetchall()
-            rows = dict(conn.execute(
-                "SELECT c.relname, GREATEST(c.reltuples, 0)::bigint FROM pg_class c "
-                "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm')", (schema,)).fetchall())
+                """
+                SELECT n.nspname, c.relname, c.relkind,
+                       CASE WHEN c.relkind = 'p' THEN (SELECT COALESCE(sum(GREATEST(p.reltuples, 0)), 0)
+                                                       FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhrelid
+                                                       WHERE i.inhparent = c.oid)
+                            ELSE GREATEST(c.reltuples, 0) END::bigint,
+                       a.attname, format_type(a.atttypid, NULL), NOT a.attnotnull
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition
+                  AND has_table_privilege(c.oid, 'SELECT')
+                ORDER BY n.nspname, c.relname, a.attnum
+                """, (schemas,)).fetchall()
             keys = conn.execute(
                 """
-                SELECT c.contype, rel.relname, a.attname, frel.relname, fa.attname
+                SELECT c.contype, n.nspname, rel.relname, a.attname, fn.nspname, frel.relname, fa.attname
                 FROM pg_constraint c
                 JOIN pg_namespace n ON n.oid = c.connamespace
                 JOIN pg_class rel ON rel.oid = c.conrelid
                 CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, i)
                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
                 LEFT JOIN pg_class frel ON frel.oid = c.confrelid
+                LEFT JOIN pg_namespace fn ON fn.oid = frel.relnamespace
                 LEFT JOIN pg_attribute fa ON fa.attrelid = c.confrelid AND fa.attnum = c.confkey[k.i]
-                WHERE n.nspname = %s AND c.contype IN ('p', 'f')
-                """, (schema,)).fetchall()
+                WHERE n.nspname = ANY(%s) AND c.contype IN ('p', 'f')
+                """, (schemas,)).fetchall()
             stats = conn.execute(
-                "SELECT tablename, attname, n_distinct, null_frac, most_common_vals::text, "
-                "most_common_freqs, histogram_bounds::text FROM pg_stats WHERE schemaname = %s",
-                (schema,)).fetchall()
+                "SELECT schemaname, tablename, attname, n_distinct, null_frac, most_common_vals::text, "
+                "most_common_freqs, histogram_bounds::text FROM pg_stats WHERE schemaname = ANY(%s) "
+                "ORDER BY inherited", (schemas,)).fetchall()
 
+        # Esquema por defecto: el primero de search_path que se ha leído (o el único).
+        loaded = list(dict.fromkeys(r[0] for r in cols))
+        default = next((sc for sc in path if sc in loaded), loaded[0] if len(loaded) == 1 else None)
+
+        def display(schema: str, rel: str) -> str:
+            return rel if schema == default else f"{schema}.{rel}"
+
+        kinds = {"r": "table", "p": "table", "v": "view", "m": "materialized view", "f": "foreign table"}
         tables: dict[str, Table] = {}
-        for tname, cname, dtype, nullable in cols:
-            t = tables.setdefault(tname, Table(tname, int(rows.get(tname, 0)), []))
-            t.columns.append(Column(cname, _short_type(dtype), nullable))
-        for kind, tname, cname, rtable, rcol in keys:
-            col = tables.get(tname) and tables[tname].column(cname)
+        _RELATIONS.clear()
+        for schema, rel, relkind, nrows, cname, dtype, nullable in cols:
+            name = display(schema, rel)
+            if name not in tables:
+                tables[name] = Table(name, int(nrows), [], schema=schema, kind=kinds[relkind])
+                _RELATIONS[name] = (schema, rel)
+            tables[name].columns.append(Column(cname, _short_type(dtype), nullable))
+        for kind, schema, rel, cname, rschema, rtable, rcol in keys:
+            table = tables.get(display(schema, rel))
+            col = table and table.column(cname)
             if not col:
                 continue
             if kind == "p":
                 col.pk = True
-            elif rtable:
-                col.fk = f"{rtable}.{rcol}"
-        for tname, cname, n_distinct, null_frac, mcv, freqs, hist in stats:
+            elif rtable and display(rschema, rtable) in tables:
+                col.fk = f"{display(rschema, rtable)}.{rcol}"
+        for schema, rel, cname, n_distinct, null_frac, mcv, freqs, hist in stats:
+            tname = display(schema, rel)
             col = tables.get(tname) and tables[tname].column(cname)
             if not col:
                 continue
@@ -304,8 +380,13 @@ class Catalog:
     # ---------- notas ----------
 
     def add_note(self, about: str, text: str) -> str:
-        table_name = about.split(".", 1)[0].strip().strip('"')
-        table = self.tables.get(table_name)
+        parts = [p.strip().strip('"') for p in about.split(".")]
+        table = None
+        for k in range(len(parts), 0, -1):   # 'sales.orders.status', 'orders.status', 'orders'
+            name = self.resolve(".".join(parts[:k]))
+            if name:
+                table = self.tables[name]
+                break
         if not table:
             return None
         line = f"{about}: {text}" if "." in about else text
@@ -425,8 +506,9 @@ class Catalog:
             self._col_owners = owners
         out: dict[str, float] = defaultdict(float)
         for w in words:
-            if w in self.tables:
-                out[w] += 4.0
+            # Un nombre sin esquema puede coincidir con tablas de varios esquemas: cuentan todas.
+            for named in self.tables_named(w):
+                out[named] += 4.0
             tables = self._col_owners.get(w, set())
             if 1 <= len(tables) <= 2 and w not in GENERIC_COLUMNS:
                 for t in tables:
@@ -439,13 +521,31 @@ class Catalog:
 
     def named_tables(self, intent: str) -> list[str]:
         """Tablas que la intención nombra literalmente, en orden de aparición."""
-        words = re.findall(r'"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*)', intent or "")
+        words = re.findall(r'"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)', intent or "")
         out = []
         for quoted, plain in words:
-            name = quoted or plain.lower()
-            if name in self.tables and name not in out:
+            name = self.resolve(quoted or plain.lower())
+            if name and name not in out:
                 out.append(name)
         return out
+
+    def tables_named(self, name: str) -> list[str]:
+        """Todas las tablas que se llaman así, con o sin esquema."""
+        self.resolve(name)   # construye el índice por relación
+        return list(dict.fromkeys(([name] if name in self.tables else []) + self._by_rel.get(name.lower(), [])))
+
+    def resolve(self, name: str) -> str | None:
+        """Nombre mostrado de una tabla a partir de como la escribe el agente:
+        'orders', 'sales.orders' o la relación sin esquema si no es ambigua."""
+        if not hasattr(self, "_by_rel"):
+            by_rel: dict[str, list[str]] = defaultdict(list)
+            for t in self.tables:
+                by_rel[_RELATIONS.get(t, ("", t))[1].lower()].append(t)
+            self._by_rel = by_rel
+        if name in self.tables:
+            return name
+        found = self._by_rel.get(name.lower(), [])
+        return found[0] if len(found) == 1 else None
 
     def hits(self, table: str, terms: list[str]) -> set[str]:
         """Términos de la intención que aparecen en la tabla (nombre, columnas, valores o notas)."""
@@ -590,7 +690,7 @@ class Catalog:
         for a, ac, b, bc in self.joins:
             if a in chosen and b in chosen:
                 guess = " (inferred)" if (a, ac, b, bc) in self.inferred else ""
-                lines.append(f"{quote_ident(a)}.{quote_ident(ac)} = {quote_ident(b)}.{quote_ident(bc)}{guess}")
+                lines.append(f"{quote_table(a)}.{quote_ident(ac)} = {quote_table(b)}.{quote_ident(bc)}{guess}")
         return sorted(set(lines))
 
     def all_identifiers(self) -> dict[str, list[str]]:
@@ -598,6 +698,8 @@ class Catalog:
 
 
 def _short_type(dtype: str) -> str:
+    if dtype.endswith("[]"):
+        return _short_type(dtype[:-2]) + "[]"
     return {
         "character varying": "varchar", "timestamp without time zone": "timestamp",
         "timestamp with time zone": "timestamptz", "double precision": "float8",

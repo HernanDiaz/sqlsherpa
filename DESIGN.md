@@ -1103,3 +1103,61 @@ Informes: `20270101-102548_agentdb_codex`, `20270101-111905_dbhub_codex`,
 
 Conclusión: con un agente y un modelo de otro proveedor, AgentDB mantiene el
 ahorro (≈60 % menos tokens) y además acierta algo más que DBHub.
+
+## Varios esquemas, vistas y escala (2027-01-01)
+
+**Varios esquemas.** El catálogo lee ahora todos los esquemas que el rol puede
+usar (o los de `SQLSHERPA_SCHEMAS`) desde `pg_catalog`, en vez de solo `public`
+desde `information_schema`. Incluye vistas, vistas materializadas, tablas
+externas y tablas particionadas (una vez, con las filas de sus particiones; las
+particiones no aparecen). Las tablas del esquema por defecto (el primero de
+`search_path`) se muestran sin prefijo y las demás como `esquema.tabla`; las
+consultas internas usan siempre el nombre cualificado. Un nombre sin esquema
+que existe en varios esquemas puntúa en todas. Con un solo esquema el catálogo
+es idéntico al anterior en `bird` y `synth` (comparado campo a campo).
+
+**Tests.** `tests/` (pytest, 14 tests) crea `sherpa_test` con varios esquemas,
+vista, vista materializada, tabla particionada, FK entre esquemas, join sin
+declarar y la misma tabla en dos esquemas. Se ejecutan en GitHub Actions.
+
+**Base grande.** `bench/scale.py` crea `bird_scale`: BIRD en `public` más 470
+tablas y vistas de distracción en 10 esquemas (545 en total), con variantes
+`_hist`, `_stg`, `_bak`... y nombres que chocan con los de BIRD
+(`crm.customers`, `support.posts`, `education.schools`, `sports.league`).
+
+Dos problemas que solo aparecieron a esta escala, corregidos:
+
+- La deducción de joins comparaba cada columna con cada clave: 12,8 millones de
+  comparaciones y 21,7 s de arranque. Con índices por nombre y por forma
+  (`tabla` + `clave`) arranca en 2,4 s (BIRD: 1,1 s), con el mismo resultado.
+- `public.match.league_id` coincidía con `sports.league.league_id` (clave
+  primaria con el mismo nombre), que tapaba el join bueno `league.id` y luego no
+  pasaba la comprobación de valores. Ahora se buscan primero candidatas del
+  mismo esquema.
+
+Cobertura de `find` sin modelo (todas las tablas de la referencia mostradas):
+
+| Base | Holdout (151) | Conjunto C (31) | Caracteres de find |
+|---|---|---|---|
+| `bird` (75 tablas) | 90 % | 87 % | 1.526 |
+| `bird_scale` (545) | 87 % | 87 % | 1.618 |
+
+Las 7 tareas que pasan a fallar se deben sobre todo al cambio de pesos BM25
+(palabras como *card* o *district* dejan de ser distintivas); solo en una `find`
+muestra una tabla de distracción.
+
+Agente (Claude Code, Sonnet 5.5, holdout, informes `20270101-141344_sqlsherpa_cli`
+y `20270101-141343_dbhub_cli`):
+
+| Base | Brazo | Acierto | Estricto | Tokens/tarea | Pasos | Chars de resultados | Coste |
+|---|---|---|---|---|---|---|---|
+| `bird` (75) | SQLSherpa | 61,6–63,6 % | | ≈7.300 | | | |
+| `bird` (75) | DBHub | 68,9 % | | ≈17.000 | | | |
+| `bird_scale` (545) | SQLSherpa | 64,2 % (97) | 90 | **7.376** | 3,10 | 1.907 | $1,88 |
+| `bird_scale` (545) | DBHub | 64,9 % (98) | 90 | 24.119 | 4,93 | 14.760 | $5,31 |
+
+- Con 7 veces más tablas SQLSherpa mantiene acierto y tokens; DBHub gasta un
+  42 % más de tokens y pierde unos 4 puntos. La proporción de tokens pasa de
+  0,43 a **0,31**.
+- 4 tareas solo las resuelve SQLSherpa y 5 solo DBHub (p≈1): mismo acierto.
+- Ninguno de los dos brazos usó una tabla de distracción en la consulta final.

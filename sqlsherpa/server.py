@@ -17,7 +17,7 @@ import psycopg
 from psycopg import sql as psql
 from mcp.server.mcpserver import MCPServer
 
-from .catalog import Catalog, quote_ident
+from .catalog import Catalog, quote_ident, quote_table, table_ident
 from .render import fmt_value, render_find, render_result
 from .results import MAX_ROWS, ResultStore
 from . import values
@@ -41,7 +41,8 @@ FETCH_ROWS = 10_000
 SAVED_RESULTS = os.environ.get("SQLSHERPA_SAVED_RESULTS", "0") == "1"
 
 mcp = MCPServer("sqlsherpa")
-catalog = Catalog.load(DSN)
+SCHEMAS = [x.strip() for x in os.environ.get("SQLSHERPA_SCHEMAS", "").split(",") if x.strip()] or None
+catalog = Catalog.load(DSN, SCHEMAS)
 store = ResultStore()
 
 if NOTES_FILE and Path(NOTES_FILE).exists():
@@ -56,10 +57,10 @@ def _suggest(missing: str) -> str:
     missing = missing.strip('"').split(".")[-1]
     candidates = {}
     for table, columns in catalog.all_identifiers().items():
-        candidates[table.lower()] = quote_ident(table)
+        candidates[table.lower()] = quote_table(table)
         for c in columns:
-            candidates.setdefault(c.lower(), f"{quote_ident(table)}.{quote_ident(c)}")
-            candidates[f"{table}.{c}".lower()] = f"{quote_ident(table)}.{quote_ident(c)}"
+            candidates.setdefault(c.lower(), f"{quote_table(table)}.{quote_ident(c)}")
+            candidates[f"{table}.{c}".lower()] = f"{quote_table(table)}.{quote_ident(c)}"
     exact = [v for k, v in candidates.items() if k == missing.lower() or k.endswith("." + missing.lower())]
     close = difflib.get_close_matches(missing.lower(), list(candidates), n=4, cutoff=0.6)
     found = list(dict.fromkeys(exact + [candidates[k] for k in close]))[:4]
@@ -109,7 +110,7 @@ def find(intent: str, budget: int = 600) -> str:
 
 def _sample_rows(table: str, columns: list[str]) -> list[tuple]:
     stmt = psql.SQL("SELECT {} FROM {} LIMIT 3").format(
-        psql.SQL(", ").join(psql.Identifier(c) for c in columns), psql.Identifier(table))
+        psql.SQL(", ").join(psql.Identifier(c) for c in columns), table_ident(table))
     options = "-c statement_timeout=2000 -c default_transaction_read_only=on"
     try:
         with psycopg.connect(DSN, autocommit=True, options=options) as conn:

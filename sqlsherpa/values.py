@@ -9,7 +9,7 @@ import time
 import psycopg
 from psycopg import sql as q
 
-from .catalog import Catalog
+from .catalog import Catalog, table_ident
 
 TEXT_TYPES = {"text", "varchar", "char"}
 MAX_ROWS = 300_000
@@ -82,7 +82,7 @@ def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> di
     with conn:
         for tname in tables:
             table = catalog.tables.get(tname)
-            if not table or table.rows > MAX_ROWS:
+            if not table or table.kind == "view" or table.rows > MAX_ROWS:
                 continue
             left_ms = int((deadline - time.monotonic()) * 1000)
             if left_ms < 50:
@@ -100,7 +100,7 @@ def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> di
                     exprs.append(q.SQL("bool_or({} ILIKE %s)").format(ident))
                     params.append(f"%{lit}%")
                     keys.append((col, lit))
-            stmt = q.SQL("SELECT {} FROM {}").format(q.SQL(", ").join(exprs), q.Identifier(tname))
+            stmt = q.SQL("SELECT {} FROM {}").format(q.SQL(", ").join(exprs), table_ident(tname))
             try:
                 row = conn.execute(stmt, params).fetchone()
             except psycopg.Error:

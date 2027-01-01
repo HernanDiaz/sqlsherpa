@@ -7,7 +7,7 @@ import math
 from datetime import date, datetime
 from decimal import Decimal
 
-from .catalog import Catalog, Column, quote_ident
+from .catalog import Catalog, Column, quote_ident, quote_table
 
 CHARS_PER_TOKEN = 3.5
 TEXT_TYPES = {"text", "varchar", "char", "character varying"}
@@ -28,8 +28,8 @@ def _plain_line(col: Column) -> str:
     if col.pk:
         parts.append("pk")
     if col.fk:
-        rt, rc = col.fk.split(".", 1)
-        parts.append(f"-> {quote_ident(rt)}.{quote_ident(rc)}")
+        rt, rc = col.fk.rsplit(".", 1)
+        parts.append(f"-> {quote_table(rt)}.{quote_ident(rc)}")
     return " ".join(parts)
 
 
@@ -38,8 +38,8 @@ def _column_line(col: Column, rows: int, show_nulls: bool = True) -> str:
     if col.pk:
         parts.append("pk")
     if col.fk:
-        rt, rc = col.fk.split(".", 1)
-        parts.append(f"-> {quote_ident(rt)}.{quote_ident(rc)}")
+        rt, rc = col.fk.rsplit(".", 1)
+        parts.append(f"-> {quote_table(rt)}.{quote_ident(rc)}")
     few_values = col.n_distinct is not None and col.n_distinct <= 50 and col.common
     if few_values and not col.pk:
         shown = ", ".join(f"'{_short(v)}' {f:.0%}" for v, f in col.common[:5])
@@ -59,8 +59,8 @@ def _compact_line(col: Column) -> str:
     if col.pk:
         parts.append("pk")
     if col.fk:
-        rt, rc = col.fk.split(".", 1)
-        parts.append(f"-> {quote_ident(rt)}.{quote_ident(rc)}")
+        rt, rc = col.fk.rsplit(".", 1)
+        parts.append(f"-> {quote_table(rt)}.{quote_ident(rc)}")
     elif col.common and not col.pk:
         parts.append("e.g. " + ", ".join(f"'{_short(v, 18)}'" for v, _ in col.common[:2]))
     elif col.bounds:
@@ -88,7 +88,7 @@ def render_table(catalog: Catalog, name: str, matched: set[str], detail_all: boo
             return _column_line(c, t.rows, show_nulls=False) if c.name in matched else _plain_line(c)
         return _column_line(c, t.rows)
 
-    lines = [f"table {quote_ident(name)} (~{t.rows} rows)"]
+    lines = [f"view {quote_table(name)}" if t.kind == "view" else f"{t.kind} {quote_table(name)} (~{t.rows} rows)"]
     lines += [f"  note: {n}" for n in t.notes]
     if t.content:
         lines.append(_content_line(t.content))
@@ -117,7 +117,7 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
     ranked = catalog.search(intent)
     value_hits = {lit: hits for lit, hits in (value_hits or {}).items() if hits}
     if not ranked and not value_hits:
-        names = ", ".join(sorted(quote_ident(n) for n in catalog.tables))
+        names = ", ".join(sorted(quote_table(n) for n in catalog.tables))
         return f"No table matches. Tables: {names}"
     chosen = catalog.select(intent) if ranked else []
     # Una coincidencia exacta de un valor literal mete su tabla en la selección;
@@ -142,7 +142,7 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
     if value_hits:
         parts = []
         for lit, hits in value_hits.items():
-            where = ", ".join(f"{quote_ident(t)}.{quote_ident(c)}" + (" (partial)" if k == "partial" else "")
+            where = ", ".join(f"{quote_table(t)}.{quote_ident(c)}" + (" (partial)" if k == "partial" else "")
                               for t, c, k in hits)
             parts.append(f"'{lit}' in {where}")
         values_line = "\n\nvalues found: " + "; ".join(parts)
@@ -155,7 +155,7 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
         rows = sampler(main, cols)
         if rows:
             body = "\n".join("|".join(fmt_value(v)[:24] for v in r) for r in rows)
-            sample_text = f"\n\nsample rows of {quote_ident(main)}:\n" + "|".join(cols) + "\n" + body
+            sample_text = f"\n\nsample rows of {quote_table(main)}:\n" + "|".join(cols) + "\n" + body
     limit = chars_for(budget) - len(values_line) - len(sample_text)
     named = set(catalog.named_tables(intent))
     # Formas de cada tabla, de la más completa a la mínima. Primero se garantiza
@@ -195,12 +195,12 @@ def render_find(catalog: Catalog, intent: str, budget: int, value_hits: dict | N
         out += "\n\njoins: " + "; ".join(joins)
     amb = catalog.ambiguities(intent, shown)
     if amb:
-        parts = [" vs ".join(f"{quote_ident(t)}.{quote_ident(c)}" for t, c in cols) for _, cols in amb]
+        parts = [" vs ".join(f"{quote_table(t)}.{quote_ident(c)}" for t, c in cols) for _, cols in amb]
         out += ("\n\nsame concept in several tables (values may differ; use the one the question means "
                 "and say which you used): " + "; ".join(parts))
-    others = [quote_ident(n) for n, _ in ranked if n not in shown][:8]
+    others = [quote_table(n) for n, _ in ranked if n not in shown][:8]
     if omitted or others:
-        out += "\n\nalso related: " + ", ".join(dict.fromkeys([quote_ident(n) for n in omitted] + others))
+        out += "\n\nalso related: " + ", ".join(dict.fromkeys([quote_table(n) for n in omitted] + others))
     return out
 
 

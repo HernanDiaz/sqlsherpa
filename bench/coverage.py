@@ -23,7 +23,7 @@ def gold_tables(catalog: Catalog, sql: str) -> set[str]:
 
 
 def shown_tables(text: str) -> set[str]:
-    return {m.strip('"') for m in re.findall(r'^table ("[^"]+"|\S+)', text, re.M)}
+    return {m.strip('"') for m in re.findall(r'^(?:table|view|materialized view|foreign table) ("[^"]+"|\S+)', text, re.M)}
 
 
 def main() -> None:

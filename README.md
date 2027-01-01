@@ -49,6 +49,9 @@ Muestra no vista de BIRD Mini-Dev en PostgreSQL (151 preguntas, 11 bases,
 
 - Con los modelos más capaces la diferencia de acierto desaparece o se invierte;
   el ahorro de tokens se mantiene con todos.
+- Con 545 tablas en 11 esquemas (BIRD más 470 tablas de distracción), Sonnet
+  5.5 acierta lo mismo con los dos conectores (64,2 % y 64,9 %), pero DBHub pasa
+  a gastar 24.119 tokens por tarea y SQLSherpa sigue en 7.376 (proporción 0,31).
 - El acierto es el de ejecución de BIRD (mismo resultado que la consulta de
   referencia). Revisando a mano los fallos, cerca de la mitad son errores de la
   propia referencia y un 40 % preguntas ambiguas; los errores claros del agente
@@ -122,6 +125,7 @@ Los presupuestos se miden en tokens aproximados (caracteres / 3,5).
 | Variable | Por defecto | Qué hace |
 |---|---|---|
 | `SQLSHERPA_DSN` | (obligatoria) | Conexión a PostgreSQL |
+| `SQLSHERPA_SCHEMAS` | todos | Esquemas que se leen, separados por comas (p. ej. `public,sales`). Por defecto, todos los que el rol puede usar salvo los del sistema |
 | `SQLSHERPA_TOOLS` | `find,query` | Herramientas expuestas; añade `note` para activarla |
 | `SQLSHERPA_NOTES` | (en memoria) | Fichero JSON donde guardar las notas. Las notas de este fichero aparecen en `find` aunque `note` no esté expuesta, así que sirve para que quien administra la base documente códigos y trampas |
 | `SQLSHERPA_TIMEOUT_MS` | `30000` | Tiempo límite de cada consulta |
@@ -130,11 +134,15 @@ Los presupuestos se miden en tokens aproximados (caracteres / 3,5).
 
 ## Cómo funciona
 
-El catálogo se construye al arrancar, solo con metadatos (`information_schema`,
-`pg_catalog`, `pg_stats`). Donde faltan claves foráneas declaradas, deduce
+El catálogo se construye al arrancar, solo con metadatos (`pg_catalog`,
+`pg_stats`). Lee todos los esquemas a los que el rol tiene acceso, con tablas,
+tablas particionadas (una vez, no cada partición), vistas, vistas materializadas
+y tablas externas. Las tablas del esquema por defecto (el primero de
+`search_path`, normalmente `public`) se muestran sin prefijo y las demás como
+`esquema.tabla`, que es como hay que escribirlas en SQL. Donde faltan claves foráneas declaradas, deduce
 joins por nombre (`country_id` → `country.id`, `setCode` → `sets.code`) y solo
 los acepta si al menos el 95 % de una muestra de 300 valores existe en la tabla
-destino; `find` los marca como `(inferred)`.
+destino; `find` los marca como `(inferred)`. Prefiere tablas del mismo esquema.
 
 La búsqueda por intención usa BM25 sobre nombres de tablas y columnas, con
 expansión de abreviaturas. La búsqueda de valores literales usa primero
@@ -150,11 +158,24 @@ expansión de abreviaturas. La búsqueda de valores literales usa primero
 
 ## Limitaciones
 
-- Solo PostgreSQL y un único esquema (`public`).
+- Solo PostgreSQL.
 - El catálogo se carga al arrancar; si el esquema cambia, hay que reiniciar el servidor.
-- Probado con bases de hasta 75 tablas; aún no con cientos.
+- Probado con bases de hasta 545 tablas en 11 esquemas; no con miles.
 - Ningún conector garantiza respuestas correctas: el agente puede malinterpretar
   una pregunta ambigua. Para usos críticos, revisa el SQL que propone.
+
+## Tests
+
+```powershell
+docker compose up -d --wait
+.\.venv\Scripts\python.exe -m pip install -e . pytest
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Crean una base `sherpa_test` en el Postgres local con varios esquemas, vistas,
+una tabla particionada, una clave foránea entre esquemas y una tabla con el mismo
+nombre en dos esquemas, y prueban el catálogo y las herramientas (incluido que
+`query` no puede escribir). Se ejecutan también en GitHub Actions en cada push.
 
 ## Benchmark
 
@@ -247,6 +268,19 @@ Crea la base `synth`: logística ficticia con 32 tablas, nombres abreviados y
 joins sin declarar. Las tareas quedan en `bench/tasks/synth.jsonl` (51, de
 ajuste) y `bench/tasks/synth_b.jsonl` (30, solo para confirmar). Se ejecutan con
 `--db synth`.
+
+### Base grande (cientos de tablas, varios esquemas)
+
+```powershell
+.\.venv\Scripts\python.exe -m bench.scale
+.\.venv\Scripts\python.exe -m bench.coverage bench/tasks/bird_holdout150.jsonl --db=bird_scale
+```
+
+Crea `bird_scale`: las 75 tablas de BIRD en `public` más 470 tablas y vistas de
+distracción en 10 esquemas (`hr`, `finance`, `crm`, `support`, `education`...),
+con tablas históricas y de staging y nombres que coinciden con los de BIRD
+(`crm.customers`, `support.posts`, `education.schools`). Las tareas de BIRD se
+ejecutan sin cambios con `--db bird_scale`.
 
 ### Estructura del benchmark
 
