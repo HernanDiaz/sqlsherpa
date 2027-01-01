@@ -1,10 +1,12 @@
 """Localiza en qué columnas aparecen los valores literales de una intención.
 
 A diferencia del catálogo, esto sí lee filas: un recorrido por tabla candidata,
-con tiempo límite y solo en tablas de tamaño moderado.
+solo en tablas de tamaño moderado y con un presupuesto total de celdas
+(filas x columnas de texto x literales). El presupuesto depende de los datos y no
+del reloj, así que la misma intención da siempre el mismo resultado; el tiempo
+límite por sentencia queda solo como protección ante una base lenta.
 """
 import re
-import time
 
 import psycopg
 from psycopg import sql as q
@@ -13,8 +15,10 @@ from .catalog import Catalog, table_ident
 
 TEXT_TYPES = {"text", "varchar", "char"}
 MAX_ROWS = 300_000
-TIMEOUT_MS = 1500        # por sentencia
-BUDGET_MS = 1000         # total de recorridos por llamada a find
+TIMEOUT_MS = 5000        # por sentencia, solo como protección ante una base lenta o cargada
+# Total de celdas leídas por llamada a find. Medido en el Postgres del benchmark:
+# unas 1.400 celdas por milisegundo, así que ~1 s de lectura como mucho.
+BUDGET_CELLS = 1_500_000
 MAX_LITERALS = 5
 MAX_COLUMNS = 40
 
@@ -73,7 +77,7 @@ def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> di
     if not pending:
         return _trim(found)
     lits = pending
-    deadline = time.monotonic() + BUDGET_MS / 1000
+    left = BUDGET_CELLS
     options = f"-c statement_timeout={TIMEOUT_MS} -c default_transaction_read_only=on"
     try:
         conn = psycopg.connect(dsn, autocommit=True, options=options)
@@ -84,13 +88,11 @@ def locate(dsn: str, catalog: Catalog, tables: list[str], lits: list[str]) -> di
             table = catalog.tables.get(tname)
             if not table or table.kind == "view" or table.rows > MAX_ROWS:
                 continue
-            left_ms = int((deadline - time.monotonic()) * 1000)
-            if left_ms < 50:
-                break
-            conn.execute(f"SET statement_timeout = {min(TIMEOUT_MS, left_ms)}")
             cols = [c.name for c in table.columns if c.type in TEXT_TYPES][:MAX_COLUMNS]
-            if not cols:
-                continue
+            cells = max(table.rows, 1) * len(cols) * len(lits)
+            if not cols or cells > left:
+                continue     # una tabla que no cabe se salta, pero las siguientes más pequeñas sí se leen
+            left -= cells
             exprs, keys, params = [], [], []
             for col in cols:
                 for lit in lits:

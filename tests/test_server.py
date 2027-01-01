@@ -41,3 +41,19 @@ def test_same_table_name_in_two_schemas(server):
     # 'customers' existe en public y en hr: manda la columna que pide la intención.
     out = server.find("customers account manager")
     assert "table hr.customers" in out
+
+
+def test_find_is_deterministic_across_processes(test_dsn):
+    """La misma intención da el mismo resultado aunque cambie el orden de los hashes de Python."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import sqlsherpa.server as s; "
+            "print(s.find('revenue of cancelled orders by customer country in France'))")
+    outs = set()
+    for seed in ("1", "2", "3"):
+        env = {**os.environ, "SQLSHERPA_DSN": test_dsn, "PYTHONHASHSEED": seed, "PYTHONIOENCODING": "utf-8"}
+        outs.add(subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                                encoding="utf-8", check=True).stdout)
+    assert len(outs) == 1

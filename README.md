@@ -1,104 +1,95 @@
 # SQLSherpa
 
-Servidor [MCP](https://modelcontextprotocol.io) que permite a un agente de IA
-consultar una base de datos PostgreSQL gastando **menos de la mitad de tokens**
-que un conector genérico, con un acierto parecido. El agente sigue escribiendo
-el SQL; SQLSherpa le da el contexto justo para escribirlo bien y lo ejecuta en
-solo lectura.
+An [MCP](https://modelcontextprotocol.io) server that lets an AI agent query a
+PostgreSQL database using **less than half the tokens** of a generic connector,
+at similar accuracy. The agent still writes the SQL; SQLSherpa gives it just the
+context it needs to write it correctly, and runs it read-only.
 
-> **In English.** SQLSherpa is an MCP server for PostgreSQL built for AI agents.
-> Instead of dumping the whole schema and returning rows as verbose JSON, it
-> exposes two tools: `find` (only the tables and columns relevant to the
-> question, with keys, inferred joins, value statistics and where literal values
-> occur) and `query` (read-only execution with results trimmed to a token
-> budget). On the BIRD Mini-Dev benchmark it used 36–50 % of the tokens of
-> [DBHub](https://github.com/bytebase/dbhub) with four models from two vendors,
-> at similar accuracy. Docs are in Spanish; the design log is in
-> [DESIGN.md](DESIGN.md).
+*English · [Español](README.es.md)*
 
-## Por qué
+## Why
 
-Un agente que consulta una base de datos con un conector genérico suele pedir
-la lista de tablas, describir varias, equivocarse con un nombre de columna y
-recibir los resultados en JSON con cada fila repetida. Todo eso entra en su
-contexto y se paga en cada petición siguiente.
+An agent querying a database through a generic connector typically lists the
+tables, describes several of them, gets a column name wrong, and receives results
+as JSON with every row spelled out. All of that lands in its context and is paid
+for again on every following request.
 
-SQLSherpa reduce ese contexto:
+SQLSherpa shrinks that context:
 
-- **`find`** busca por intención ("ventas por región en 2024") y devuelve solo
-  las tablas relevantes, con los identificadores tal como hay que escribirlos,
-  claves, joins (también los no declarados, verificados con una muestra),
-  rangos, valores frecuentes y en qué columnas aparecen los valores literales
-  de la pregunta ("Fresno", `'EUR'`). Si detecta el mismo concepto en varias
-  tablas, lo avisa.
-- **`query`** ejecuta en una transacción de solo lectura con tiempo límite. Los
-  resultados pequeños vuelven completos; los grandes, resumidos dentro de un
-  presupuesto. Los errores sugieren el nombre correcto.
+- **`find`** searches by intent ("sales by region in 2024") and returns only the
+  relevant tables, with identifiers exactly as they must be written, keys, joins
+  (including undeclared ones, verified on a sample), ranges, frequent values and
+  which columns contain the literal values in the question ("Fresno", `'EUR'`).
+  If the same concept appears in several tables, it says so.
+- **`query`** runs in a read-only transaction with a timeout. Small results come
+  back in full; large ones are summarized within a budget. Errors suggest the
+  correct name.
 
-## Resultados
+## Results
 
-Muestra no vista de BIRD Mini-Dev en PostgreSQL (151 preguntas, 11 bases,
-75 tablas). Mismo agente, mismo prompt y mismo modelo; solo cambia el conector.
+Held-out sample of BIRD Mini-Dev on PostgreSQL (151 questions, 11 databases,
+75 tables). Same agent, same prompt, same model; only the connector changes.
 
-| Modelo (agente) | SQLSherpa: acierto | DBHub: acierto | SQLSherpa: tokens/tarea | DBHub: tokens/tarea | Proporción |
+| Model (agent) | SQLSherpa accuracy | DBHub accuracy | SQLSherpa tokens/task | DBHub tokens/task | Ratio |
 |---|---|---|---|---|---|
-| Claude Sonnet 5.5 (Claude Code) | 61,6–63,6 % | 68,9 % | ≈7.300 | ≈17.000 | 0,43 |
-| Claude Fable 5.2 (Claude Code) | 73,5 % | 69,5 % | 4.820 | 13.233 | 0,36 |
-| Claude Opus 5.5 (Claude Code) | 76,2 % | 77,5 % | 7.146 | 15.843 | 0,45 |
-| gpt-5.6-luna (OpenAI Codex CLI) | 58,9 % | 55,0 % | 21.104 | 50.636 | 0,42 |
+| Claude Sonnet 5.5 (Claude Code) | 61.6–63.6% | 68.9% | ≈7,300 | ≈17,000 | 0.43 |
+| Claude Fable 5.2 (Claude Code) | 73.5% | 69.5% | 4,820 | 13,233 | 0.36 |
+| Claude Opus 5.5 (Claude Code) | 76.2% | 77.5% | 7,146 | 15,843 | 0.45 |
+| gpt-5.6-luna (OpenAI Codex CLI) | 58.9% | 55.0% | 21,104 | 50,636 | 0.42 |
 
-- Con los modelos más capaces la diferencia de acierto desaparece o se invierte;
-  el ahorro de tokens se mantiene con todos.
-- Con 545 tablas en 11 esquemas (BIRD más 470 tablas de distracción), Sonnet
-  5.5 acierta lo mismo con los dos conectores (64,2 % y 64,9 %), pero DBHub pasa
-  a gastar 24.119 tokens por tarea y SQLSherpa sigue en 7.376 (proporción 0,31).
-- El acierto es el de ejecución de BIRD (mismo resultado que la consulta de
-  referencia). Revisando a mano los fallos, cerca de la mitad son errores de la
-  propia referencia y un 40 % preguntas ambiguas; los errores claros del agente
-  son pocos.
-- Los tokens de Codex no son comparables con los de Claude (otro tokenizador y
-  unos 5.000 tokens fijos por petición).
-- Metodología, resultados por conjunto, carga sobre la base (R-VES,
-  `pg_stat_statements`) y todo lo que se probó y no funcionó: [DESIGN.md](DESIGN.md).
+- With the stronger models the accuracy gap disappears or reverses; the token
+  savings hold for every model.
+- With 545 tables in 11 schemas (BIRD plus 470 distractor tables), Sonnet 5.5 is
+  equally accurate with both connectors (64.2% and 64.9%), but DBHub rises to
+  24,119 tokens per task while SQLSherpa stays at 7,376 (ratio 0.31).
+- Accuracy is BIRD execution accuracy (same result as the reference query).
+  Reviewing the failures by hand, about half are errors in the reference itself
+  and about 40% are ambiguous questions; clear agent errors are few.
+- Codex tokens are not comparable with Claude's (different tokenizer and about
+  5,000 fixed tokens per request).
+- Methodology, per-set results, database load (R-VES, `pg_stat_statements`) and
+  everything that was tried and did not work: [DESIGN.md](DESIGN.md) (in Spanish).
 
-## Instalación
+[DBHub](https://github.com/bytebase/dbhub) is a popular generic MCP database
+connector and was used as the baseline.
 
-Requiere Python 3.11 o superior.
+## Installation
+
+Requires Python 3.11 or later.
 
 ```powershell
 pip install git+https://github.com/HernanDiaz/sqlsherpa
 ```
 
-O sin instalar nada de forma permanente, con [uv](https://docs.astral.sh/uv/):
+Or without a permanent install, with [uv](https://docs.astral.sh/uv/):
 `uvx --from git+https://github.com/HernanDiaz/sqlsherpa sqlsherpa`.
 
-El servidor se configura con una variable de entorno:
+The server is configured with an environment variable:
 
 ```powershell
-$env:SQLSHERPA_DSN = "postgresql://usuario:clave@host:5432/basededatos"
+$env:SQLSHERPA_DSN = "postgresql://user:password@host:5432/database"
 sqlsherpa
 ```
 
-Usa un rol de base de datos **de solo lectura**. SQLSherpa abre las
-transacciones en modo solo lectura y con tiempo límite, pero la garantía de
-verdad es que el rol no tenga permisos de escritura.
+Use a **read-only** database role. SQLSherpa opens read-only transactions with a
+timeout, but the real guarantee is a role without write privileges.
 
 ### Claude Code
 
 ```powershell
-claude mcp add sqlsherpa --env SQLSHERPA_DSN=postgresql://usuario:clave@host:5432/base -- sqlsherpa
+claude mcp add sqlsherpa --env SQLSHERPA_DSN=postgresql://user:password@host:5432/db -- sqlsherpa
 ```
 
 ### Claude Desktop
 
-En `claude_desktop_config.json`:
+In `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
     "sqlsherpa": {
       "command": "sqlsherpa",
-      "env": { "SQLSHERPA_DSN": "postgresql://usuario:clave@host:5432/base" }
+      "env": { "SQLSHERPA_DSN": "postgresql://user:password@host:5432/db" }
     }
   }
 }
@@ -107,62 +98,65 @@ En `claude_desktop_config.json`:
 ### OpenAI Codex CLI
 
 ```powershell
-codex mcp add sqlsherpa --env SQLSHERPA_DSN=postgresql://usuario:clave@host:5432/base -- sqlsherpa
+codex mcp add sqlsherpa --env SQLSHERPA_DSN=postgresql://user:password@host:5432/db -- sqlsherpa
 ```
 
-## Herramientas
+## Tools
 
-| Herramienta | Qué hace |
+| Tool | What it does |
 |---|---|
-| `find(intent, budget=600)` | Devuelve solo las tablas y columnas relevantes para la intención, con los identificadores tal como hay que escribirlos, claves, joins, filas aproximadas y valores frecuentes. Localiza en qué columnas aparecen los valores literales de la intención. Si la intención nombra una tabla, la describe entera. |
-| `query(sql, budget=300, dry_run=false)` | Ejecuta en solo lectura. Si el resultado cabe en unos 4.000 caracteres lo devuelve completo en JSON; si no, filas de muestra dentro del presupuesto y un resumen por columna. `dry_run` valida la consulta y estima las filas sin ejecutarla. |
-| `note(about, text)` | Opcional. Guarda un dato sobre una tabla o columna ("`status` 3 significa cancelado"), que aparece en los siguientes `find`. |
+| `find(intent, budget=600)` | Returns only the tables and columns relevant to the intent, with identifiers exactly as they must be written, keys, joins, approximate row counts and frequent values. Finds which columns contain the literal values in the intent. If the intent names a table, describes it in full. |
+| `query(sql, budget=300, dry_run=false)` | Runs read-only. If the result fits in about 4,000 characters it comes back in full as JSON; otherwise sample rows within the budget plus a per-column summary. `dry_run` validates the query and estimates rows without running it. |
+| `note(about, text)` | Optional. Saves a fact about a table or column ("`status` 3 means cancelled") that shows up in later `find` results. |
 
-Los presupuestos se miden en tokens aproximados (caracteres / 3,5).
+Budgets are in approximate tokens (characters / 3.5).
 
-### Variables de entorno
+### Environment variables
 
-| Variable | Por defecto | Qué hace |
+| Variable | Default | What it does |
 |---|---|---|
-| `SQLSHERPA_DSN` | (obligatoria) | Conexión a PostgreSQL |
-| `SQLSHERPA_SCHEMAS` | todos | Esquemas que se leen, separados por comas (p. ej. `public,sales`). Por defecto, todos los que el rol puede usar salvo los del sistema |
-| `SQLSHERPA_TOOLS` | `find,query` | Herramientas expuestas; añade `note` para activarla |
-| `SQLSHERPA_NOTES` | (en memoria) | Fichero JSON donde guardar las notas. Las notas de este fichero aparecen en `find` aunque `note` no esté expuesta, así que sirve para que quien administra la base documente códigos y trampas |
-| `SQLSHERPA_TIMEOUT_MS` | `30000` | Tiempo límite de cada consulta |
-| `SQLSHERPA_RESULT_FORMAT` | `json` | `compact` para usar siempre la tabla compacta |
-| `SQLSHERPA_SAVED_RESULTS` | `0` | Con `1`, guarda cada resultado completo como `rN`, consultable después con `SELECT ... FROM rN` (sintaxis SQLite) |
+| `SQLSHERPA_DSN` | (required) | PostgreSQL connection string |
+| `SQLSHERPA_SCHEMAS` | all | Comma-separated schemas to read (e.g. `public,sales`). By default, every schema the role can use except system ones |
+| `SQLSHERPA_TOOLS` | `find,query` | Exposed tools; add `note` to enable it |
+| `SQLSHERPA_NOTES` | (in memory) | JSON file where notes are stored. Notes in this file appear in `find` even if `note` is not exposed, so whoever runs the database can document codes and pitfalls |
+| `SQLSHERPA_TIMEOUT_MS` | `30000` | Timeout for each query |
+| `SQLSHERPA_RESULT_FORMAT` | `json` | `compact` to always use the compact table |
+| `SQLSHERPA_SAVED_RESULTS` | `0` | With `1`, saves each full result as `rN`, queryable later with `SELECT ... FROM rN` (SQLite syntax) |
 
-## Cómo funciona
+## How it works
 
-El catálogo se construye al arrancar, solo con metadatos (`pg_catalog`,
-`pg_stats`). Lee todos los esquemas a los que el rol tiene acceso, con tablas,
-tablas particionadas (una vez, no cada partición), vistas, vistas materializadas
-y tablas externas. Las tablas del esquema por defecto (el primero de
-`search_path`, normalmente `public`) se muestran sin prefijo y las demás como
-`esquema.tabla`, que es como hay que escribirlas en SQL. Donde faltan claves foráneas declaradas, deduce
-joins por nombre (`country_id` → `country.id`, `setCode` → `sets.code`) y solo
-los acepta si al menos el 95 % de una muestra de 300 valores existe en la tabla
-destino; `find` los marca como `(inferred)`. Prefiere tablas del mismo esquema.
+The catalog is built at startup from metadata only (`pg_catalog`, `pg_stats`).
+It reads every schema the role has access to, including tables, partitioned
+tables (once, not each partition), views, materialized views and foreign tables.
+Tables in the default schema (the first in `search_path`, usually `public`) are
+shown without a prefix and the rest as `schema.table`, which is how they must be
+written in SQL. Where foreign keys are not declared, it infers joins from names
+(`country_id` → `country.id`, `setCode` → `sets.code`) and accepts them only if
+at least 95% of a sample of 300 values exists in the target table; `find` marks
+them `(inferred)`. It prefers tables in the same schema.
 
-La búsqueda por intención usa BM25 sobre nombres de tablas y columnas, con
-expansión de abreviaturas. La búsqueda de valores literales usa primero
-`pg_stats` y, si hace falta, lee filas con un presupuesto total de tiempo.
+Intent search uses BM25 over table names, column names and frequent values, with
+abbreviation expansion; variants of a table (`orders_hist`, `orders_bak_2023`)
+count as one when measuring how distinctive a word is. Literal values are looked
+up first in `pg_stats` and, if needed, by reading rows within a total budget of
+cells (about 1.5 million, ~1 s). Because the budget does not depend on the
+clock, the same intent always gets the same answer.
 
-| Fichero | Función |
+| File | Role |
 |---|---|
-| `sqlsherpa/server.py` | Herramientas MCP y errores accionables |
-| `sqlsherpa/catalog.py` | Introspección, joins inferidos y búsqueda por intención |
-| `sqlsherpa/render.py` | Formato compacto de `find` y de los resultados |
-| `sqlsherpa/values.py` | Localiza en qué columnas aparecen los valores literales |
-| `sqlsherpa/results.py` | Resultados guardados (`rN`) en SQLite en memoria |
+| `sqlsherpa/server.py` | MCP tools and actionable errors |
+| `sqlsherpa/catalog.py` | Introspection, inferred joins and intent search |
+| `sqlsherpa/render.py` | Compact formatting of `find` and of results |
+| `sqlsherpa/values.py` | Finds which columns contain literal values |
+| `sqlsherpa/results.py` | Saved results (`rN`) in in-memory SQLite |
 
-## Limitaciones
+## Limitations
 
-- Solo PostgreSQL.
-- El catálogo se carga al arrancar; si el esquema cambia, hay que reiniciar el servidor.
-- Probado con bases de hasta 545 tablas en 11 esquemas; no con miles.
-- Ningún conector garantiza respuestas correctas: el agente puede malinterpretar
-  una pregunta ambigua. Para usos críticos, revisa el SQL que propone.
+- PostgreSQL only.
+- The catalog is loaded at startup; restart the server if the schema changes.
+- Tested with databases of up to 545 tables in 11 schemas; not with thousands.
+- No connector guarantees correct answers: the agent can misread an ambiguous
+  question. For critical uses, review the SQL it proposes.
 
 ## Tests
 
@@ -172,20 +166,22 @@ docker compose up -d --wait
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-Crean una base `sherpa_test` en el Postgres local con varios esquemas, vistas,
-una tabla particionada, una clave foránea entre esquemas y una tabla con el mismo
-nombre en dos esquemas, y prueban el catálogo y las herramientas (incluido que
-`query` no puede escribir). Se ejecutan también en GitHub Actions en cada push.
+They create a `sherpa_test` database in the local Postgres with several schemas,
+views, a partitioned table, a cross-schema foreign key and a table with the same
+name in two schemas, and test the catalog and the tools (including that `query`
+cannot write and that `find` is deterministic). They also run on GitHub Actions
+on every push.
 
 ## Benchmark
 
-Todo lo necesario para reproducir las mediciones está en `bench/`: un Postgres
-local en Docker, los datos de BIRD Mini-Dev, una base sintética con nombres
-abreviados y joins sin declarar, y un harness que ejecuta el mismo agente con
-distintos conectores ("brazos", definidos en `bench/arms.toml`) mediante la API
-de Anthropic, Claude Code o Codex CLI.
+Everything needed to reproduce the measurements is in `bench/`: a local Postgres
+in Docker, the BIRD Mini-Dev data, a synthetic database with abbreviated names
+and undeclared joins, a large database with hundreds of tables, and a harness
+that runs the same agent with different connectors ("arms", defined in
+`bench/arms.toml`) through the Anthropic API, Claude Code or Codex CLI. Code
+comments and the design log are in Spanish.
 
-### Preparar el entorno
+### Set up
 
 ```powershell
 py -3.12 -m venv .venv
@@ -194,108 +190,108 @@ docker compose up -d --wait
 .\.venv\Scripts\python.exe -m bench.setup_db fixture
 ```
 
-### Comprobar el harness (sin modelo, sin coste)
+### Check the harness (no model, no cost)
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.selfcheck
 ```
 
-### Ejecutar un brazo (llama al modelo, tiene coste)
+### Run an arm (calls the model, costs money)
 
-Requiere credenciales de Anthropic: `ANTHROPIC_API_KEY` en `.env` (ver `.env.example`).
+With the Anthropic API: `ANTHROPIC_API_KEY` in `.env` (see `.env.example`).
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.run --arm naive --db fixture --tasks bench/fixtures/tasks.jsonl
 ```
 
-Sin clave de API, con la sesión del CLI de Claude Code (`claude auth login`):
+Without an API key, with the Claude Code CLI session (`claude auth login`):
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.run --runner cli --model claude-haiku-5-5 --arm dbhub --db bird --tasks bench/tasks/bird_sample150.jsonl --limit 10
 ```
 
-En modo `cli` el agente entrega la consulta en un bloque ```sql en vez de con
-`submit_sql`, y Claude Code añade unos 900 tokens de contexto propio por
-petición, iguales en todos los brazos.
+In `cli` mode the agent returns the query in a ```sql block instead of calling
+`submit_sql`, and Claude Code adds about 900 tokens of its own context per
+request, the same for every arm.
 
-Con OpenAI Codex CLI y su sesión (`codex login`), sin clave de API:
+With OpenAI Codex CLI and its session (`codex login`), without an API key:
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.run --runner codex --model gpt-5.6-luna --arm sqlsherpa --db bird --tasks bench/tasks/bird_large.jsonl
 ```
 
-En modo `codex` se desactivan el shell y las demás herramientas de Codex, se
-ignora `~/.codex/config.toml` y sus instrucciones base se sustituyen por el
-mismo prompt corto; el servidor MCP del brazo se pasa con `-c mcp_servers.arm.*`.
-Codex no tiene límite de turnos (se corta a los 600 s) y no informa del coste.
+In `codex` mode Codex's shell and other tools are disabled, `~/.codex/config.toml`
+is ignored and its base instructions are replaced by the same short prompt; the
+arm's MCP server is passed with `-c mcp_servers.arm.*`. Codex has no turn limit
+(runs are cut at 600 s) and does not report cost.
 
-Los resultados quedan en `bench/reports/<fecha>_<brazo>_<modo>/` (`results.jsonl` y `summary.json`).
-Los brazos se definen en `bench/arms.toml`. Para comparar dos ejecuciones:
+Results go to `bench/reports/<date>_<arm>_<mode>/` (`results.jsonl` and
+`summary.json`). To compare two runs:
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.compare bench/reports/<dir_a> bench/reports/<dir_b>
 ```
 
-### Datos de BIRD
+### BIRD data
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.setup_db bird data/minidev/minidev/MINIDEV_postgresql/BIRD_dev.sql
 .\.venv\Scripts\python.exe -m bench.prepare_tasks
 ```
 
-`prepare_tasks` descarta las referencias que fallan o devuelven vacío y genera
-`bench/tasks/bird_sample150.jsonl` (muestra estratificada, semilla fija).
+`prepare_tasks` drops reference queries that fail or return nothing and writes
+`bench/tasks/bird_sample150.jsonl` (stratified sample, fixed seed).
 
-### Carga sobre la base y eficiencia de las consultas
+### Database load and query efficiency
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.dbload bench/reports/<dir>
 .\.venv\Scripts\python.exe -m bench.ves bench/reports/<dir> --iterations 10
 ```
 
-`dbload` repite las llamadas a herramientas de una ejecución y mide con
-`pg_stat_statements` lo que cuestan en Postgres. `ves` calcula el R-VES de BIRD
-Mini-Dev de las consultas finales.
+`dbload` replays the tool calls of a run and measures their cost in Postgres
+with `pg_stat_statements`. `ves` computes BIRD Mini-Dev's R-VES for the final
+queries.
 
-### Base sintética (esquema desconocido)
+### Synthetic database (unknown schema)
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.synth.generate
 .\.venv\Scripts\python.exe -m bench.synth.tasks
 ```
 
-Crea la base `synth`: logística ficticia con 32 tablas, nombres abreviados y
-joins sin declarar. Las tareas quedan en `bench/tasks/synth.jsonl` (51, de
-ajuste) y `bench/tasks/synth_b.jsonl` (30, solo para confirmar). Se ejecutan con
+Creates the `synth` database: fictional logistics with 32 tables, abbreviated
+names and undeclared joins. Tasks go to `bench/tasks/synth.jsonl` (51, for
+tuning) and `bench/tasks/synth_b.jsonl` (30, confirmation only). Run with
 `--db synth`.
 
-### Base grande (cientos de tablas, varios esquemas)
+### Large database (hundreds of tables, several schemas)
 
 ```powershell
 .\.venv\Scripts\python.exe -m bench.scale
 .\.venv\Scripts\python.exe -m bench.coverage bench/tasks/bird_holdout150.jsonl --db=bird_scale
 ```
 
-Crea `bird_scale`: las 75 tablas de BIRD en `public` más 470 tablas y vistas de
-distracción en 10 esquemas (`hr`, `finance`, `crm`, `support`, `education`...),
-con tablas históricas y de staging y nombres que coinciden con los de BIRD
-(`crm.customers`, `support.posts`, `education.schools`). Las tareas de BIRD se
-ejecutan sin cambios con `--db bird_scale`.
+Creates `bird_scale`: BIRD's 75 tables in `public` plus 470 distractor tables
+and views in 10 schemas (`hr`, `finance`, `crm`, `support`, `education`...), with
+history and staging tables and names that clash with BIRD's (`crm.customers`,
+`support.posts`, `education.schools`). BIRD tasks run unchanged with
+`--db bird_scale`.
 
-### Estructura del benchmark
+### Benchmark layout
 
-| Fichero | Función |
+| File | Role |
 |---|---|
-| `bench/run.py` | Ejecuta tareas × repeticiones y resume las métricas |
-| `bench/agent.py` | Bucle de agente, igual para todos los brazos |
-| `bench/mcp_client.py` | Arranca el servidor MCP de cada brazo |
-| `bench/evaluate.py` | Compara el resultado con el de referencia |
-| `bench/setup_db.py` | Carga las bases de datos y crea el rol de solo lectura |
-| `bench/naive_server.py` | Conector ingenuo, línea base controlada |
-| `bench/selfcheck.py` | Prueba de extremo a extremo con un modelo simulado |
+| `bench/run.py` | Runs tasks × repetitions and summarizes the metrics |
+| `bench/agent.py` | Agent loop, the same for every arm |
+| `bench/mcp_client.py` | Starts each arm's MCP server |
+| `bench/evaluate.py` | Compares the result with the reference |
+| `bench/setup_db.py` | Loads the databases and creates the read-only role |
+| `bench/naive_server.py` | Naive connector, a controlled baseline |
+| `bench/selfcheck.py` | End-to-end test with a simulated model |
 
-## Licencia
+## License
 
-[MIT](LICENSE). Los ficheros `bench/tasks/bird_*.jsonl` derivan de
-[BIRD Mini-Dev](https://github.com/bird-bench/mini_dev) y se distribuyen bajo
-su licencia, CC BY-SA 4.0 (ver [NOTICE](NOTICE)).
+[MIT](LICENSE). The files `bench/tasks/bird_*.jsonl` are derived from
+[BIRD Mini-Dev](https://github.com/bird-bench/mini_dev) and distributed under its
+license, CC BY-SA 4.0 (see [NOTICE](NOTICE)).

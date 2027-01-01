@@ -135,6 +135,30 @@ def _values_included(conn, a: str, ac: str, b: str, bc: str) -> bool:
 
 SMALL_ROWS, SMALL_COLS = 30, 4
 
+# Variantes de una tabla base: copias históricas, de staging, de respaldo, por año o
+# vistas resumen (orders_hist, orders_bak_2023, v_orders_summary).
+VARIANT_SUFFIX = re.compile(r"_(?:hist|history|archive|arch|stg|staging|bak|backup|old|tmp|temp|copy|"
+                            r"audit|daily|snapshot|summary|v\d+|\d{4})$", re.I)
+
+
+def _families(names) -> dict[str, str]:
+    """Tabla -> su tabla base, si es una variante de otra tabla del mismo esquema."""
+    names = set(names)
+    out = {}
+    for name in names:
+        schema, rel = (name.rsplit(".", 1) + [""])[:2] if "." in name else ("", name)
+        prefix = schema + "." if "." in name else ""
+        base = rel[2:] if rel.lower().startswith("v_") else rel
+        while True:
+            if prefix + base in names and prefix + base != name:
+                out[name] = prefix + base
+                break
+            stripped = VARIANT_SUFFIX.sub("", base)
+            if stripped == base or not stripped:
+                break
+            base = stripped
+    return out
+
 
 def _load_small_tables(dsn: str, tables: dict) -> None:
     """Contenido completo de las tablas de referencia diminutas (códigos y su
@@ -426,10 +450,16 @@ class Catalog:
                 for w in {w for v in row for w in tokenize(v)}:
                     tf[w] += 1
             self._docs[t.name] = tf
+        # La especificidad (idf) de una palabra se cuenta por familias de tablas, no por
+        # tablas: orders, orders_hist y orders_bak_2023 no hacen que "orders" sea más común.
+        self._family = _families(self.tables)
+        groups: dict[str, set[str]] = defaultdict(set)
+        for name, tf in self._docs.items():
+            groups[self._family.get(name, name)].update(tf.keys())
         df: Counter = Counter()
-        for tf in self._docs.values():
-            df.update(tf.keys())
-        n = len(self._docs) or 1
+        for words in groups.values():
+            df.update(words)
+        n = len(groups) or 1
         self._idf = {w: math.log(1 + (n - d + 0.5) / (d + 0.5)) for w, d in df.items()}
         self._avg_len = sum(sum(tf.values()) for tf in self._docs.values()) / n
 
@@ -442,12 +472,12 @@ class Catalog:
         for name, tf in self._docs.items():
             length = sum(tf.values())
             s = 0.0
-            for w in set(terms):
+            for w in dict.fromkeys(terms):   # orden fijo: la suma de decimales depende del orden
                 f = tf.get(w, 0)
                 if f:
                     s += self._idf[w] * f * (k1 + 1) / (f + k1 * (1 - b + b * length / self._avg_len))
             # Nombres sin separadores (avgscrwrite): la raíz de la palabra dentro del nombre.
-            for w in {stem(t) for t in terms if len(t) >= 5}:
+            for w in dict.fromkeys(stem(t) for t in terms if len(t) >= 5):
                 if any(w in c and w != c for c in self._compact.get(name, [])) and not tf.get(w):
                     s += 0.6 * self._idf.get(w, math.log(1 + len(self._docs)))
             s += self._abbrev_score(name, terms)
@@ -457,7 +487,7 @@ class Catalog:
         # de una tabla escritos tal cual en la intención son indicios muy fuertes.
         for table, bonus in self._exact_hits(intent).items():
             scores[table] = scores.get(table, 0.0) + bonus
-        ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+        ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
         if not ranked:
             return ranked
         # Las tablas que no se pueden unir con el grupo más probable pesan la mitad.
@@ -468,7 +498,7 @@ class Catalog:
             totals[key] = totals.get(key, 0.0) + sc
         component = max(totals, key=totals.get)
         ranked = [(n, s if n in component else s * 0.5) for n, s in ranked]
-        return sorted(ranked, key=lambda kv: -kv[1])
+        return sorted(ranked, key=lambda kv: (-kv[1], kv[0]))
 
     def _abbrev_tokens(self, table: str, term: str) -> tuple[bool, bool]:
         """(en el nombre de la tabla, en alguna columna) si una abreviatura de term, o una
@@ -488,7 +518,7 @@ class Catalog:
         completa de la intención puntúa en la tabla, con menos peso que una coincidencia."""
         s = 0.0
         full = math.log(1 + len(self._docs))
-        for w in set(terms):
+        for w in dict.fromkeys(terms):
             in_name, in_cols = self._abbrev_tokens(table, w)
             if in_name:
                 s += 0.8 * full
@@ -504,15 +534,19 @@ class Catalog:
                 for c in t.columns:
                     owners[c.name.lower()].add(t.name)
             self._col_owners = owners
+        # Al menos lo que vale una palabra que solo aparece en una tabla (≈4 con 75 tablas):
+        # con un bonus fijo, en una base grande el nombre exacto pesaba menos que una palabra suelta.
+        n = len(set(self._family.get(t, t) for t in self.tables))
+        bonus = max(4.0, math.log(1 + (n - 0.5) / 1.5))
         out: dict[str, float] = defaultdict(float)
-        for w in words:
+        for w in sorted(words):
             # Un nombre sin esquema puede coincidir con tablas de varios esquemas: cuentan todas.
             for named in self.tables_named(w):
-                out[named] += 4.0
+                out[named] += bonus
             tables = self._col_owners.get(w, set())
             if 1 <= len(tables) <= 2 and w not in GENERIC_COLUMNS:
-                for t in tables:
-                    out[t] += 4.0
+                for t in sorted(tables):
+                    out[t] += bonus
         return out
 
     def intent_terms(self, intent: str) -> list[str]:
@@ -566,7 +600,7 @@ class Catalog:
         while todo:
             nxt = []
             for t in todo:
-                for nb in self.neighbors(t):
+                for nb in sorted(self.neighbors(t)):
                     if nb not in prev:
                         prev[nb] = t
                         nxt.append(nb)
@@ -602,7 +636,7 @@ class Catalog:
         covered = set().union(*(self.hits(t, terms) for t in chosen))
 
         def gain(n: str) -> float:
-            g = sum(self.weight(t) for t in self.hits(n, terms) - covered)
+            g = sum(self.weight(t) for t in sorted(self.hits(n, terms) - covered))
             return g + score.get(n, 0.0) / top_score
 
         candidates = [n for n, _ in ranked[1:12] if n in component]
@@ -615,7 +649,7 @@ class Catalog:
             covered |= self.hits(best, terms)
         # Vecinas directas con algún término de la intención (la tabla de idiomas de cards, etc.).
         for t in list(chosen):
-            for nb in sorted(self.neighbors(t), key=lambda n: -score.get(n, 0.0)):
+            for nb in sorted(self.neighbors(t), key=lambda n: (-score.get(n, 0.0), n)):
                 if len(chosen) >= max_tables + 1:
                     break
                 if nb not in chosen and score.get(nb, 0.0) >= 0.25 * top_score:

@@ -1161,3 +1161,51 @@ y `20270101-141343_dbhub_cli`):
   0,43 a **0,31**.
 - 4 tareas solo las resuelve SQLSherpa y 5 solo DBHub (p≈1): mismo acierto.
 - Ninguno de los dos brazos usó una tabla de distracción en la consulta final.
+
+## find determinista y cobertura a escala (2027-01-01)
+
+**Determinismo.** La misma intención podía dar salidas distintas entre
+ejecuciones (unas 120 líneas distintas de 2.700 en `synth`). Había dos causas:
+
+- La búsqueda de valores tenía un presupuesto de 1 s de reloj: según la carga
+  de la base se leían más o menos tablas. Ahora el presupuesto es de celdas
+  (filas × columnas de texto × literales): 1,5 millones, calibrado en unas 1.400
+  celdas/ms, es decir ~1 s como antes. Una tabla que no cabe se salta y se
+  siguen leyendo las más pequeñas. El tiempo límite por sentencia sube de 1,5 s
+  a 5 s y queda solo como protección ante una base lenta o cargada.
+- Sumas de decimales recorriendo conjuntos (`set`), cuyo orden cambia con la
+  semilla de hash de cada proceso, y ordenaciones sin desempate. Ahora se
+  recorren en orden fijo y se desempata por nombre.
+
+En serie, la salida de `find` en todas las tareas de `bird`, `synth` y
+`bird_scale` es idéntica con semillas de hash distintas. Con 9 procesos a la
+vez contra la misma base quedan 2 diferencias en ~6.000 líneas, por lecturas
+que superan los 5 s. Hay un test que lo comprueba en tres procesos.
+
+**Cobertura a escala.** En `bird_scale` la cobertura del holdout había bajado
+del 90 al 87 %. Dos cambios:
+
+- El idf se calcula por familias de tablas: `x`, `x_hist`, `x_bak_2023`,
+  `v_x_summary`... del mismo esquema cuentan como un documento. Las copias no
+  hacen que una palabra parezca menos distintiva.
+- El bonus por escribir tal cual el nombre de una tabla o de una columna poco
+  común era fijo (4,0), calibrado con 75 tablas. Con más tablas el idf crece y
+  el bonus perdía peso frente a palabras sueltas (`cards` quedaba por debajo de
+  `hero_power` en "How many cards have infinite power?"). Ahora es al menos el
+  idf de una palabra que aparece en una sola familia (≈3,9 con 75 tablas, así
+  que en BIRD sigue siendo 4,0).
+
+Se probó también penalizar las variantes (×0,7 cuando existe la tabla base):
+ganaba una tarea en `synth` y perdía otra en `synth_b`, así que se descartó.
+
+| Cobertura de find | antes | ahora |
+|---|---|---|
+| `bird` holdout (151) | 136 | 136 |
+| `bird` conjunto C (31) | 27 | 27 |
+| `bird_scale` holdout (151) | 131 | **134** |
+| `bird_scale` conjunto C (31) | 27 | 27 |
+| `synth` (51) | 44 | 44 |
+| `synth_b` (30) | 27 | **28** |
+
+**README en inglés.** `README.md` pasa a estar en inglés (es lo que ve quien
+llega al repositorio) y la versión en español queda en `README.es.md`.
