@@ -264,4 +264,4 @@ ajuste) y `bench/tasks/synth_b.jsonl` (30, solo para confirmar). Se ejecutan con
 
 [MIT](LICENSE). Los ficheros `bench/tasks/bird_*.jsonl` derivan de
 [BIRD Mini-Dev](https://github.com/bird-bench/mini_dev) y se distribuyen bajo
-su licencia, CC BY-SA 4.0.
+su licencia, CC BY-SA 4.0 (ver [NOTICE](NOTICE)).

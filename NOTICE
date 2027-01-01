@@ -1,0 +1,5 @@
+SQLSherpa is licensed under the MIT License (see LICENSE), except:
+The files bench/tasks/bird_*.jsonl contain questions and reference SQL derived
+from BIRD Mini-Dev (https://github.com/bird-bench/mini_dev), licensed under
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Those files
+are distributed under the same license, not under MIT.
